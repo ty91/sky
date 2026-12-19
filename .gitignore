@@ -8,3 +8,9 @@ apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/resources/
 /target/
+apple/SkyCoreFFI/Artifacts/
+apple/SkyCoreFFI/Sources/SkyCoreFFI/sky_ffi.swift
+apple/SkyHostMacOSFFI/Artifacts/
+apple/SkyHostMacOSFFI/Sources/SkyHostMacOSFFI/sky_host_macos.swift
+apple/**/.build/
+apps/**/.build/
