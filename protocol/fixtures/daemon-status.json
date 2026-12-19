@@ -14,25 +14,23 @@
     "state": "ready"
   },
   "productVersion": "0.1.0",
-  "slack": {
-    "state": "connected",
-    "attempts": 1,
-    "nextRetryAt": null
-  },
   "agent": {
     "backend": "pi",
     "model": "anthropic/claude-sonnet-4-6"
   },
-  "admin": {
+  "host": {
     "state": "listening",
-    "host": "127.0.0.1",
-    "port": 4310,
+    "hostId": "9f2a4c11-7d33-4a5b-8d12-1234567890ab",
+    "hosts": ["127.0.0.1", "100.64.0.10"],
+    "port": 4815,
+    "tailscaleIps": ["100.64.0.10"],
+    "magicDnsName": "mini.tailnet.ts.net",
     "error": null
   },
   "activeWorkCount": 2,
   "recentErrors": [
     {
-      "code": "slack_reconnect_delayed",
+      "code": "host_bind_failed",
       "at": "2026-04-01T00:01:30.000Z"
     }
   ]

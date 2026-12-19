@@ -128,8 +128,10 @@ export function createTccValidation(options: {
         const settings = options.configuration.resolveRuntime().settings;
         backend = settings.agentBackend;
         model = settings.model;
-        const secrets = [settings.claudeAgentSdk?.oauthToken, process.env.CLAUDE_CODE_OAUTH_TOKEN,
-          settings.slack.botToken, settings.slack.appToken].filter((value): value is string => Boolean(value));
+        const secrets = [
+          settings.claudeAgentSdk?.oauthToken,
+          process.env.CLAUDE_CODE_OAUTH_TOKEN,
+        ].filter((value): value is string => Boolean(value));
         const record = (event: unknown) => {
           let serialized = JSON.stringify(event);
           for (const secret of secrets) serialized = serialized.replaceAll(secret, '[REDACTED]');

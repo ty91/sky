@@ -5,13 +5,16 @@ import {
   type BotRuntime,
   type BotRuntimeOptions,
 } from '../bot.js';
-import { createConfiguration, type ConfigurationInspection } from '../configuration.js';
+import {
+  ConfigurationError,
+  createConfiguration,
+  type ConfigurationInspection,
+} from '../configuration.js';
 import {
   createRuntimeController,
   type RuntimeController,
   type SupervisionMode,
 } from '../runtime/controller.js';
-import type { BackoffOptions } from '../runtime/retry.js';
 import { prepareConversationStorage } from '../conversation/storage-migration.js';
 import { createHostEventBus } from '../conversation/events.js';
 import { openConversationStore } from '../conversation/store.js';
@@ -29,14 +32,6 @@ import {
 } from '../sky-home.js';
 import { ControlError, createDaemonControl, type DaemonControl } from './control.js';
 import { startControlServer, type ControlServer } from './control-uds.js';
-import { createAdminAuthentication } from './admin-auth.js';
-import {
-  DEFAULT_ADMIN_HOST,
-  DEFAULT_ADMIN_PORT,
-  startAdminHttpServer,
-  type AdminAssetReader,
-  type AdminHttpServer,
-} from './admin-http.js';
 import { createJsonlLogger, type JsonlLoggerOptions } from './logger.js';
 import { createMaintenanceOperationRunner } from './maintenance.js';
 import {
@@ -51,12 +46,10 @@ import {
   type OperationRegistryOptions,
   type OperationRunner,
 } from './operations.js';
-import { ConfigurationError } from '../configuration.js';
 import type {
-  AdminGatewayStatus,
   DaemonStatus,
+  HostGatewayStatus,
   RuntimeState,
-  SlackConnectionState,
 } from './types.js';
 import { runDiagnostics } from '../diagnostics.js';
 import { openScheduledJobStore } from '../scheduler/store.js';
@@ -67,14 +60,17 @@ import {
   createConnections,
   type ConnectionsOptions,
 } from '../connections.js';
-import { inspectLaunchAgent, type LaunchdStatus } from '../service/launch-agent.js';
 import { createSkydClaudeDiagnostics } from './claude-diagnostics.js';
 import { PRODUCT_VERSION } from '../product-version.js';
 import { RUNTIME_KIND } from '../runtime-identity.js';
 import { createTccValidation, type TccValidation } from './tcc-validation.js';
 import { openHostAuthStore } from './host-auth.js';
 import { startHostHttpServer, type HostHttpServer } from './host-http.js';
-import { HOST_PROTOCOL_VERSION, type HostIdentity } from './host-types.js';
+import {
+  DEFAULT_HOST_PORT,
+  HOST_PROTOCOL_VERSION,
+  type HostIdentity,
+} from './host-types.js';
 import { detectTailscaleIps } from './tailscale.js';
 
 export type RuntimeStarter = (
@@ -91,9 +87,7 @@ export type StartSkydOptions = {
   homeDir?: string;
   productVersion?: string;
   startRuntime?: RuntimeStarter;
-  runtimeDependencies?: Pick<BotRuntimeOptions, 'createSession' | 'slackSdk' | 'scheduler'>;
-  backoff?: BackoffOptions;
-  random?: () => number;
+  runtimeDependencies?: Pick<BotRuntimeOptions, 'createSession' | 'scheduler'>;
   logger?: JsonlLoggerOptions;
   supervisionMode?: SupervisionMode;
   restartDrainTimeoutMs?: number;
@@ -109,14 +103,6 @@ export type StartSkydOptions = {
     | 'isConfigurationReady'
     | 'logger'
   >;
-  admin?:
-    | false
-    | {
-        host?: string;
-        port?: number;
-        now?: () => Date;
-        assets?: AdminAssetReader;
-      };
   hostApi?:
     | false
     | {
@@ -128,8 +114,15 @@ export type StartSkydOptions = {
       };
   connections?: Omit<ConnectionsOptions, 'homeDir'>;
   configurationEnv?: NodeJS.ProcessEnv;
-  inspectLaunchAgent?: () => LaunchdStatus | Promise<LaunchdStatus>;
 };
+
+function parseHostPortEnv(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const port = Number(trimmed);
+  return Number.isInteger(port) && port >= 0 && port <= 65_535 ? port : undefined;
+}
 
 function operationIsTerminal(operation: OperationRecord): boolean {
   return (
@@ -185,12 +178,9 @@ export type Skyd = {
 
 type MutableStatus = {
   runtimeState: RuntimeState;
-  slackState: SlackConnectionState;
-  slackAttempts: number;
-  nextRetryAt: string | null;
   backend: 'pi' | 'claude-agent-sdk' | null;
   model: string | null;
-  admin: AdminGatewayStatus;
+  host: HostGatewayStatus;
   recentErrors: Array<{ code: string; at: string }>;
 };
 
@@ -221,11 +211,9 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     logger,
     supervisionMode: runtimeController.supervisionMode,
   });
-  const adminOptions = options.admin === false ? undefined : (options.admin ?? {});
-  const hostApiOptions =
-    options.hostApi !== undefined && options.hostApi !== false ? options.hostApi : undefined;
-  const adminHost = adminOptions?.host ?? DEFAULT_ADMIN_HOST;
-  const adminPort = adminOptions?.port ?? DEFAULT_ADMIN_PORT;
+  const hostApiOptions = options.hostApi === false ? undefined : (options.hostApi ?? {});
+  const requestedHostPort =
+    hostApiOptions?.port ?? parseHostPortEnv(process.env.SKY_HOST_PORT) ?? DEFAULT_HOST_PORT;
   const productVersion = options.productVersion ?? PRODUCT_VERSION;
   const initialConversationStore = openConversationStore(paths);
   const hostId = initialConversationStore.getHostId();
@@ -238,15 +226,15 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
   let hostServer: HostHttpServer | undefined;
   const mutable: MutableStatus = {
     runtimeState: 'starting',
-    slackState: 'not_configured',
-    slackAttempts: 0,
-    nextRetryAt: null,
     backend: null,
     model: null,
-    admin: {
-      state: adminOptions ? 'starting' : 'stopped',
-      host: adminHost,
-      port: adminPort,
+    host: {
+      state: hostApiOptions ? 'starting' : 'stopped',
+      hostId,
+      hosts: [],
+      port: hostApiOptions ? requestedHostPort : 0,
+      tailscaleIps: [],
+      magicDnsName: null,
       error: null,
     },
     recentErrors: [],
@@ -298,10 +286,6 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     logger,
     ...options.maintenanceTicker,
   });
-  const adminAuthentication = createAdminAuthentication({
-    now: adminOptions?.now,
-    protect: (values) => logger.protect(values),
-  });
 
   const addError = (code: string) => {
     mutable.recentErrors = [...mutable.recentErrors, { code, at: new Date().toISOString() }].slice(-10);
@@ -321,18 +305,15 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       state: runtimeController.isAccepting() ? mutable.runtimeState : 'draining',
     },
     productVersion,
-    slack: {
-      state: mutable.slackState,
-      attempts: mutable.slackAttempts,
-      nextRetryAt: mutable.nextRetryAt,
-    },
     agent: {
       backend: mutable.backend,
       model: mutable.model,
     },
-    admin: {
-      ...mutable.admin,
-      error: mutable.admin.error && { ...mutable.admin.error },
+    host: {
+      ...mutable.host,
+      hosts: [...mutable.host.hosts],
+      tailscaleIps: [...mutable.host.tailscaleIps],
+      error: mutable.host.error && { ...mutable.host.error },
     },
     activeWorkCount: runtimeController.activeCount(),
     recentErrors: [...mutable.recentErrors],
@@ -342,56 +323,6 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     getStatus: status,
     getRuntimeAdmin: () =>
       status().runtime.state === 'ready' ? runtime?.admin : undefined,
-    getOverview: async () => {
-      const diagnostics = await runDiagnostics(paths, {
-        daemonStatus: status(),
-        activeSettings,
-        homeDir: options.homeDir,
-      });
-      const jobs = scheduledJobStore.list();
-      const pending = jobs.filter(({ status: jobStatus }) => jobStatus === 'pending');
-      return {
-        schemaVersion: 1,
-        host: {
-          hostname: os.hostname(),
-          platform: process.platform,
-          architecture: process.arch,
-        },
-        daemon: status(),
-        diagnostics,
-        scheduler: {
-          total: jobs.length,
-          pending: pending.length,
-          running: jobs.filter(({ status: jobStatus }) => jobStatus === 'running').length,
-          failed: jobs.filter(({ status: jobStatus }) => jobStatus === 'failed').length,
-          nextRunAt:
-            pending.length === 0
-              ? null
-              : new Date(Math.min(...pending.map(({ nextRunAt }) => nextRunAt))).toISOString(),
-        },
-      };
-    },
-    getSystem: async () => ({
-      schemaVersion: 1,
-      daemon: status(),
-      launchAgent: {
-        ...(await (options.inspectLaunchAgent?.() ??
-          inspectLaunchAgent({ skyHome: paths, homeDir: options.homeDir }))),
-        supported: process.platform === 'darwin',
-      },
-      capabilities: {
-        update: 'unsupported',
-        rollback: 'unsupported',
-      },
-    }),
-    issueAdminLogin: () => {
-      if (mutable.admin.state !== 'listening') throw new ControlError('admin_unavailable');
-      return {
-        ...adminAuthentication.issueLoginToken(),
-        host: mutable.admin.host,
-        port: mutable.admin.port,
-      };
-    },
     requestRestart: () => {
       const result = runtimeController.requestRestart(() => {
         try {
@@ -507,7 +438,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     try {
       hostServer = await startHostHttpServer({
         host: hostApiOptions.host,
-        port: hostApiOptions.port,
+        port: requestedHostPort,
         hostId,
         productVersion,
         control,
@@ -522,12 +453,30 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
           logger.log('warn', 'host', `Host API could not bind to ${bindHost}: ${reason}`);
         },
       });
+      mutable.host = {
+        state: 'listening',
+        hostId,
+        hosts: [...hostServer.hosts],
+        port: hostServer.port,
+        tailscaleIps: [...hostServer.tailscaleIps],
+        magicDnsName: hostServer.magicDnsName,
+        error: null,
+      };
       logger.log(
         'info',
         'host',
         `Host API started on ${hostServer.hosts.join(', ')}:${hostServer.port}.`,
       );
     } catch (error) {
+      mutable.host = {
+        state: 'failed',
+        hostId,
+        hosts: [],
+        port: requestedHostPort,
+        tailscaleIps: detectTailscaleIps(hostApiOptions.interfaces),
+        magicDnsName: null,
+        error: { code: 'host_bind_failed' },
+      };
       addError('host_bind_failed');
       const reason =
         error instanceof Error && 'code' in error ? String(error.code) : 'unknown_error';
@@ -535,45 +484,6 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
         'error',
         'host',
         `host_bind_failed: Host API could not bind (${reason}).`,
-      );
-    }
-  }
-
-  let adminServer: AdminHttpServer | undefined;
-  if (adminOptions) {
-    try {
-      adminServer = await startAdminHttpServer({
-        host: adminHost,
-        port: adminPort,
-        control,
-        authentication: adminAuthentication,
-        assets: adminOptions.assets,
-      });
-      mutable.admin = {
-        state: 'listening',
-        host: adminServer.host,
-        port: adminServer.port,
-        error: null,
-      };
-      logger.log(
-        'info',
-        'admin',
-        `Admin gateway started on ${adminServer.host}:${adminServer.port}.`,
-      );
-    } catch (error) {
-      mutable.admin = {
-        state: 'failed',
-        host: adminHost,
-        port: adminPort,
-        error: { code: 'admin_bind_failed' },
-      };
-      addError('admin_bind_failed');
-      const reason =
-        error instanceof Error && 'code' in error ? String(error.code) : 'unknown_error';
-      logger.log(
-        'error',
-        'admin',
-        `admin_bind_failed: Admin gateway could not bind to ${adminHost}:${adminPort} (${reason}).`,
       );
     }
   }
@@ -591,7 +501,6 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     } catch (error) {
       if (!(error instanceof ConfigurationError)) throw error;
       mutable.runtimeState = 'needs_configuration';
-      mutable.slackState = 'not_configured';
       addError(error.code);
       logger.log('warn', 'settings', error.message);
       await waitForAbort(runtimeController.drainingSignal);
@@ -602,27 +511,12 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
 
     mutable.backend = settings.agentBackend;
     mutable.model = settings.model;
-    logger.protect([
-      settings.slack.botToken,
-      settings.slack.appToken,
-      settings.claudeAgentSdk?.oauthToken ?? '',
-    ]);
+    logger.protect([settings.claudeAgentSdk?.oauthToken ?? '']);
 
     runtime = await startRuntime(settings, runtimeController, paths, scheduledJobStore, {
       ...options.runtimeDependencies,
       eventBus,
       claudeDiagnostics,
-      backoff: options.backoff,
-      random: options.random,
-      onSlackStatus: (slack) => {
-        mutable.slackState = slack.state;
-        mutable.slackAttempts = slack.attempts;
-        mutable.nextRetryAt = slack.nextRetryAt;
-      },
-      onSlackError: (error) => {
-        addError('slack_startup_failed');
-        logger.log('error', 'slack', `Slack connection failed: ${error instanceof Error ? error.message : String(error)}`);
-      },
     });
     mutable.runtimeState = 'ready';
     logger.log('info', 'runtime', 'Agent runtime started.');
@@ -643,7 +537,6 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     }
 
     mutable.runtimeState = 'draining';
-    mutable.nextRetryAt = null;
     await maintenanceTicker.stop();
     const drain = await runtimeController.drain();
     if (drain.timedOut) {
@@ -657,15 +550,10 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     await runtime?.close();
     runtime = undefined;
     scheduledJobStore.close();
-    mutable.slackState = 'stopped';
-    if (adminServer) {
-      await adminServer.close();
-      adminServer = undefined;
-      mutable.admin = { ...mutable.admin, state: 'stopped' };
-    }
     if (hostServer) {
       await hostServer.close();
       hostServer = undefined;
+      mutable.host = { ...mutable.host, state: 'stopped' };
     }
     await controlServer.close();
     hostAuth.close();

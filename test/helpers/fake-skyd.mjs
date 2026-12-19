@@ -21,14 +21,18 @@ const status = {
   },
   runtime: { state: runtimeState },
   productVersion: process.env.SKY_FAKE_PRODUCT_VERSION ?? 'test',
-  slack: {
-    state: runtimeState === 'needs_configuration' ? 'not_configured' : 'connected',
-    attempts: 0,
-    nextRetryAt: null,
-  },
   agent: {
     backend: 'pi',
     model: 'anthropic/test',
+  },
+  host: {
+    state: 'listening',
+    hostId: `fake-host-${process.pid}`,
+    hosts: ['127.0.0.1'],
+    port: 4815,
+    tailscaleIps: [],
+    magicDnsName: null,
+    error: null,
   },
   activeWorkCount: 0,
   recentErrors: [],

@@ -27,11 +27,6 @@ import {
   WorkspaceBootstrapError,
   type WorkspaceBootstrapResult,
 } from '../workspace-bootstrap.js';
-import {
-  openInBrowser,
-  printSlackAppSetupSteps,
-  slackManifestReport,
-} from './slack-manifest-output.js';
 
 const stdinSchema = z
   .object({
@@ -42,8 +37,6 @@ const stdinSchema = z
     workspace: z.string().min(1).optional(),
     secrets: z
       .object({
-        'slack.botToken': z.string().min(1).nullable().optional(),
-        'slack.appToken': z.string().min(1).nullable().optional(),
         'claudeAgentSdk.oauthToken': z.string().min(1).nullable().optional(),
       })
       .strict()
@@ -170,21 +163,6 @@ async function secretChoice(
   throw new InitError('invalid_input', `Unknown action for ${name}.`);
 }
 
-/**
- * Shown before the token prompts, because the tokens only exist once the app
- * does. Reached only from the interactive path, so `--from-stdin` and non-TTY
- * runs never print onboarding text or touch a browser.
- */
-async function offerSlackAppCreation(): Promise<void> {
-  const report = slackManifestReport();
-  console.log('');
-  printSlackAppSetupSteps(report);
-  const answer = await question('Open this link in your browser now? (yes/no)', 'no');
-  if (!/^y(?:es)?$/i.test(answer)) return;
-  const opened = await openInBrowser(report.createUrl);
-  if (!opened) console.log('Could not open a browser. Use the link above.');
-}
-
 async function interactiveInput(current: ControlConfiguration): Promise<InitInput> {
   if (!stdin.isTTY || !stdout.isTTY) {
     throw new InitError(
@@ -206,14 +184,10 @@ async function interactiveInput(current: ControlConfiguration): Promise<InitInpu
     throw new InitError('invalid_input', 'Effort must be medium, high, xhigh, or none.');
   }
   const workspace = await question('Workspace', current.settings.workspace);
-  if (!current.secrets['slack.botToken'].configured || !current.secrets['slack.appToken'].configured) {
-    const setupSlack = await question('Set up optional Slack connection now? (yes/no)', 'no');
-    if (/^y(?:es)?$/i.test(setupSlack)) await offerSlackAppCreation();
-  }
   const secretChanges: Partial<Record<SecretName, string | null>> = {};
   for (const name of SECRET_NAMES) {
     const required =
-      (name === 'claudeAgentSdk.oauthToken' && agentBackend === 'claude-agent-sdk');
+      name === 'claudeAgentSdk.oauthToken' && agentBackend === 'claude-agent-sdk';
     const change = await secretChoice(name, current.secrets[name].configured, required);
     if (change !== undefined) secretChanges[name] = change;
   }
@@ -278,9 +252,7 @@ function validateInput(input: InitInput, current: ControlConfiguration): void {
     [SecretName, string | null]
   >) {
     if (value === null) continue;
-    const requiredPrefix =
-      name === 'slack.botToken' ? 'xoxb-' : name === 'slack.appToken' ? 'xapp-' : null;
-    if (!value || value.includes('\0') || (requiredPrefix && !value.startsWith(requiredPrefix))) {
+    if (!value || value.includes('\0')) {
       throw new InitError('invalid_input', `The value for ${name} is invalid.`);
     }
   }

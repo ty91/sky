@@ -19,14 +19,8 @@ import type {
   PublicSettings,
   SecretName,
 } from './configuration.js';
-import { missingSlackBotScopes, slackManifestRemediation } from './slack/manifest.js';
 
-export {
-  REQUIRED_SLACK_BOT_SCOPES,
-  REQUIRED_SLACK_BOT_EVENTS,
-} from './slack/manifest.js';
-
-export type ConnectionTarget = 'slack.bot' | 'slack.app' | 'agent';
+export type ConnectionTarget = 'agent';
 
 export type ConnectionCheckStatus =
   | 'ok'
@@ -34,7 +28,6 @@ export type ConnectionCheckStatus =
   | 'invalid_credential'
   | 'timeout'
   | 'rate_limited'
-  | 'missing_scope'
   | 'unavailable'
   | 'invalid_configuration'
   | 'model_not_found'
@@ -47,10 +40,6 @@ export type ConnectionCheck = {
   checkedAt: string;
   summary: string;
   details: {
-    workspace?: { id: string | null; name: string | null };
-    bot?: { id: string | null; userId: string | null; name: string | null };
-    grantedScopes?: string[];
-    missingScopes?: string[];
     retryAfterSeconds?: number | null;
     account?: {
       email: string | null;
@@ -80,14 +69,7 @@ export type Connections = {
   invalidate(target: ConnectionTarget): void;
 };
 
-type SlackResponse = {
-  status: number;
-  headers: Headers;
-  json(): Promise<unknown>;
-};
-
 export type ConnectionsOptions = {
-  fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<SlackResponse>;
   claudeAccountInfo?: (input: {
     token: string;
     workspace: string;
@@ -98,17 +80,6 @@ export type ConnectionsOptions = {
   homeDir: string;
   now?: () => Date;
   timeoutMs?: number;
-};
-
-type SlackPayload = {
-  ok?: unknown;
-  error?: unknown;
-  team?: unknown;
-  team_id?: unknown;
-  user?: unknown;
-  user_id?: unknown;
-  bot_id?: unknown;
-  url?: unknown;
 };
 
 type PiRuntimeOptions = NonNullable<Parameters<typeof PiModelRuntime.create>[0]>;
@@ -126,7 +97,7 @@ class ProbeFailure extends Error {
   constructor(
     readonly status: Extract<
       ConnectionCheckStatus,
-      'invalid_credential' | 'timeout' | 'rate_limited' | 'missing_scope' | 'unavailable'
+      'invalid_credential' | 'timeout' | 'rate_limited' | 'unavailable'
     >,
     readonly retryAfterSeconds: number | null = null,
   ) {
@@ -177,96 +148,6 @@ function stringOrNull(value: unknown): string | null {
 function externalString(value: unknown, protectedValue: string): string | null {
   const parsed = stringOrNull(value);
   return parsed && !parsed.includes(protectedValue) ? parsed : null;
-}
-
-function parseScopes(value: string | null): string[] | undefined {
-  if (value === null) return undefined;
-  return [
-    ...new Set(
-      value
-        .split(',')
-        .map((scope) => scope.trim())
-        .filter((scope) => /^[a-z][a-z0-9_.:-]*$/.test(scope)),
-    ),
-  ];
-}
-
-function parseRetryAfter(value: string | null): number | null {
-  if (value === null) return null;
-  const seconds = Number(value);
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
-}
-
-function slackFailure(
-  response: SlackResponse,
-  payload: SlackPayload,
-): ProbeFailure | undefined {
-  const error = stringOrNull(payload.error);
-  if (response.status === 429 || error === 'ratelimited') {
-    return new ProbeFailure('rate_limited', parseRetryAfter(response.headers.get('retry-after')));
-  }
-  if (
-    error === 'invalid_auth' ||
-    error === 'not_authed' ||
-    error === 'account_inactive' ||
-    error === 'token_expired' ||
-    error === 'token_revoked' ||
-    error === 'not_allowed_token_type'
-  ) {
-    return new ProbeFailure('invalid_credential');
-  }
-  if (error === 'missing_scope') return new ProbeFailure('missing_scope');
-  if (payload.ok !== true || response.status < 200 || response.status >= 300) {
-    return new ProbeFailure('unavailable');
-  }
-  return undefined;
-}
-
-async function slackCall(
-  fetcher: NonNullable<ConnectionsOptions['fetch']>,
-  method: 'auth.test' | 'apps.connections.open',
-  token: string,
-  timeoutMs: number,
-): Promise<{ response: SlackResponse; payload: SlackPayload }> {
-  const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), timeoutMs);
-  timeout.unref?.();
-  try {
-    const response = await fetcher(`https://slack.com/api/${method}`, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body: '',
-      signal: abortController.signal,
-    });
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      throw new ProbeFailure('unavailable');
-    }
-    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-      throw new ProbeFailure('unavailable');
-    }
-    const typedPayload = payload as SlackPayload;
-    const failure = slackFailure(response, typedPayload);
-    if (failure) throw failure;
-    return { response, payload: typedPayload };
-  } catch (error) {
-    if (error instanceof ProbeFailure) throw error;
-    if (
-      abortController.signal.aborted ||
-      (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
-    ) {
-      throw new ProbeFailure('timeout');
-    }
-    throw new ProbeFailure('unavailable');
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 
 function pendingInput(signal: AbortSignal): AsyncIterable<SDKUserMessage> {
@@ -370,7 +251,6 @@ function failureResult(
     invalid_credential: 'The credential was rejected.',
     timeout: 'The connection check timed out.',
     rate_limited: 'The external service rate-limited the check.',
-    missing_scope: `The credential is missing a required scope. ${slackManifestRemediation()}`,
     unavailable: 'The external service could not be reached.',
   }[failure.status];
   return checkResult(
@@ -439,14 +319,6 @@ export async function inspectPiBackend(
   };
 }
 
-function secretTarget(name: SecretName): ConnectionTarget {
-  return name === 'slack.botToken'
-    ? 'slack.bot'
-    : name === 'slack.appToken'
-      ? 'slack.app'
-      : 'agent';
-}
-
 function notConfigured(
   target: ConnectionTarget,
   checkedAt: string,
@@ -458,7 +330,6 @@ export function createConnections(
   configuration: Configuration,
   options: ConnectionsOptions,
 ): Connections {
-  const fetcher = options.fetch ?? fetch;
   const accountInfo =
     options.claudeAccountInfo ??
     ((input: { token: string; workspace: string; timeoutMs: number }) =>
@@ -469,93 +340,14 @@ export function createConnections(
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? 8_000;
   const checks: Record<ConnectionTarget, ConnectionCheck | null> = {
-    'slack.bot': null,
-    'slack.app': null,
     agent: null,
   };
   const snapshot = (): ConnectionsSnapshot => ({
     schemaVersion: 1,
     checks: {
-      'slack.bot': checks['slack.bot'] ? structuredClone(checks['slack.bot']) : null,
-      'slack.app': checks['slack.app'] ? structuredClone(checks['slack.app']) : null,
       agent: checks.agent ? structuredClone(checks.agent) : null,
     },
   });
-
-  const checkSlackBot = async (checkedAt: string): Promise<ConnectionCheck> => {
-    const credential = configuration.resolveSecret('slack.botToken');
-    if (credential.value === undefined) return notConfigured('slack.bot', checkedAt);
-    try {
-      const { response, payload } = await slackCall(
-        fetcher,
-        'auth.test',
-        credential.value,
-        timeoutMs,
-      );
-      const grantedScopes = parseScopes(response.headers.get('x-oauth-scopes'));
-      if (!grantedScopes) {
-        return checkResult(
-          'slack.bot',
-          'unavailable',
-          checkedAt,
-          'Slack authenticated the bot, but did not report its granted scopes.',
-        );
-      }
-      const missingScopes = missingSlackBotScopes(grantedScopes);
-      return checkResult(
-        'slack.bot',
-        missingScopes.length === 0 ? 'ok' : 'missing_scope',
-        checkedAt,
-        missingScopes.length === 0
-          ? 'Slack bot authentication and required scopes are valid.'
-          : `Slack bot authentication succeeded, but required scopes are missing. ${slackManifestRemediation(missingScopes)}`,
-        {
-          workspace: {
-            id: externalString(payload.team_id, credential.value),
-            name: externalString(payload.team, credential.value),
-          },
-          bot: {
-            id: externalString(payload.bot_id, credential.value),
-            userId: externalString(payload.user_id, credential.value),
-            name: externalString(payload.user, credential.value),
-          },
-          grantedScopes,
-          missingScopes: [...missingScopes],
-        },
-      );
-    } catch (error) {
-      return failureResult('slack.bot', error, checkedAt);
-    }
-  };
-
-  const checkSlackApp = async (checkedAt: string): Promise<ConnectionCheck> => {
-    const credential = configuration.resolveSecret('slack.appToken');
-    if (credential.value === undefined) return notConfigured('slack.app', checkedAt);
-    try {
-      const { payload } = await slackCall(
-        fetcher,
-        'apps.connections.open',
-        credential.value,
-        timeoutMs,
-      );
-      if (typeof payload.url !== 'string' || !payload.url.startsWith('wss://')) {
-        return checkResult(
-          'slack.app',
-          'unavailable',
-          checkedAt,
-          'Slack did not return a usable Socket Mode connection.',
-        );
-      }
-      return checkResult(
-        'slack.app',
-        'ok',
-        checkedAt,
-        'Slack accepted the app token for Socket Mode.',
-      );
-    } catch (error) {
-      return failureResult('slack.app', error, checkedAt);
-    }
-  };
 
   const checkAgent = async (checkedAt: string): Promise<ConnectionCheck> => {
     const settings = configuration.inspect().public.settings;
@@ -665,12 +457,7 @@ export function createConnections(
     get: snapshot,
     async check(target) {
       const checkedAt = now().toISOString();
-      checks[target] =
-        target === 'slack.bot'
-          ? await checkSlackBot(checkedAt)
-          : target === 'slack.app'
-            ? await checkSlackApp(checkedAt)
-            : await checkAgent(checkedAt);
+      checks[target] = await checkAgent(checkedAt);
       return snapshot();
     },
     invalidate(target) {
@@ -679,6 +466,6 @@ export function createConnections(
   };
 }
 
-export function connectionTargetForSecret(name: SecretName): ConnectionTarget {
-  return secretTarget(name);
+export function connectionTargetForSecret(_name: SecretName): ConnectionTarget {
+  return 'agent';
 }

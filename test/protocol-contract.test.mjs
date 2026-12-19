@@ -116,15 +116,16 @@ test('daemon-status schema declares the expected contract structure', () => {
     'process',
     'runtime',
     'productVersion',
-    'slack',
     'agent',
-    'admin',
     'activeWorkCount',
     'recentErrors',
   ]) {
     assert.ok(schema.required.includes(field), `schema.required must include ${field}`);
     assert.ok(Object.hasOwn(schema.properties, field), `schema.properties must define ${field}`);
   }
+  assert.ok(Object.hasOwn(schema.properties, 'host'), 'schema.properties must define host');
+  assert.equal(Object.hasOwn(schema.properties, 'slack'), false);
+  assert.equal(Object.hasOwn(schema.properties, 'admin'), false);
 });
 
 test('daemon-status fixture satisfies the shared protocol schema', () => {

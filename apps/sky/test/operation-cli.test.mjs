@@ -21,7 +21,6 @@ async function setupHome() {
   await writeFile(
     settingsFile,
     JSON.stringify({
-      slack: { botToken: 'xoxb-test', appToken: 'xapp-test' },
       model: 'anthropic/test-model',
       agentBackend: 'pi',
     }),

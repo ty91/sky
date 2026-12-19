@@ -9,7 +9,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import http from 'node:http';
 import { startSkyd } from './helpers/start-skyd.mjs';
 import { getDaemonStatus } from '../dist/skyd/control-uds.js';
-import { createSlackSdk } from './helpers/slack-sdk.mjs';
 import { PRODUCT_VERSION, runDiagnostics, withDaemonVersionDrift } from '../dist/diagnostics.js';
 import { openConversationStore } from '../dist/conversation/store.js';
 import { createSkyHome, prepareSkyHome } from '../dist/sky-home.js';
@@ -262,7 +261,6 @@ test('local fallback validates a healthy private filesystem, settings, and works
       'filesystem.transcripts',
       'filesystem.workspace',
       'configuration.settings',
-      'configuration.slack_credentials',
       'configuration.backend',
       'workspace.path',
       'workspace.prompt.soul',
@@ -316,7 +314,6 @@ test('doctor inspects real SQLite database, WAL, and SHM artifacts', async () =>
   }
 });
 
-// Load-bearing permission invariant: simulate a different process identity at the diagnostics seam.
 test('diagnostics reject managed entries owned by a different user identity', async (t) => {
   if (!process.getuid) {
     t.skip('POSIX ownership is unavailable');
@@ -458,7 +455,7 @@ test('daemon diagnostics report a disk and active configuration mismatch as rest
   }
 });
 
-test('daemon diagnostics preserve needs-configuration, independent Slack, and draining runtime semantics', async (t) => {
+test('daemon diagnostics preserve needs-configuration and draining runtime semantics', async (t) => {
   await t.test('needs_configuration', async () => {
     const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-doctor-needs-config-'));
     const daemon = await startSkyd({ homeDir });
@@ -469,43 +466,6 @@ test('daemon diagnostics preserve needs-configuration, independent Slack, and dr
       const report = JSON.parse(result.stdout);
       assert.equal(report.mode, 'daemon');
       assert.equal(report.checks.find((check) => check.id === 'runtime.state')?.status, 'fail');
-    } finally {
-      await daemon.close();
-      await rm(homeDir, { recursive: true, force: true });
-    }
-  });
-
-  await t.test('Slack failure with ready agent', async () => {
-    const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-doctor-degraded-'));
-    const skyHome = path.join(homeDir, '.sky');
-    await mkdir(skyHome, { recursive: true });
-    await writeFile(
-      path.join(skyHome, 'settings.json'),
-      JSON.stringify({
-        slack: { botToken: 'xoxb-degraded-secret', appToken: 'xapp-degraded-secret' },
-        model: 'anthropic/test-model',
-        agentBackend: 'claude-agent-sdk',
-        claudeAgentSdk: { oauthToken: 'oauth-degraded-secret' },
-      }),
-      { mode: 0o600 },
-    );
-    const daemon = await startSkyd({
-      homeDir,
-      backoff: { baseMs: 1_000, maxMs: 1_000, jitterRatio: 0 },
-      runtimeDependencies: { slackSdk: createSlackSdk({ authenticate: async () => { throw new Error('external Slack failure'); } }).sdk },
-    });
-    try {
-      await waitForRuntime(daemon.paths.socketFile, 'ready');
-      const result = await runCli(['doctor', '--json'], { ...process.env, HOME: homeDir });
-      assert.equal(result.code, 0);
-      const report = JSON.parse(result.stdout);
-      assert.equal(report.checks.find((check) => check.id === 'runtime.state')?.status, 'pass');
-      assert.equal(report.checks.find((check) => check.id === 'runtime.slack')?.status, 'warn');
-      assert.match(
-        report.checks.find((check) => check.id === 'runtime.errors')?.summary ?? '',
-        /slack_startup_failed/,
-      );
-      assert.doesNotMatch(result.stdout, /degraded-secret/);
     } finally {
       await daemon.close();
       await rm(homeDir, { recursive: true, force: true });
@@ -611,7 +571,7 @@ test('doctor identifies an unsupported settings schema without echoing the docum
   }
 });
 
-test('doctor treats absent Slack credentials as an optional connection', async () => {
+test('doctor reports standalone configuration without slack checks', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-doctor-missing-secrets-'));
   const home = createSkyHome({ homeDir });
   prepareSkyHome(home);
@@ -632,9 +592,10 @@ test('doctor treats absent Slack credentials as an optional connection', async (
 
     assert.equal(report.checks.find((check) => check.id === 'configuration.settings')?.status, 'pass');
     assert.equal(
-      report.checks.find((check) => check.id === 'configuration.slack_credentials')?.status,
-      'pass',
+      report.checks.some((check) => check.id === 'configuration.slack_credentials'),
+      false,
     );
+    assert.equal(report.checks.some((check) => check.id === 'runtime.slack'), false);
   } finally {
     await rm(homeDir, { recursive: true, force: true });
   }
@@ -787,7 +748,7 @@ test('doctor distinguishes workspace root symlink, type, and permission failures
         try {
           await chmod(workspace, 0o700);
         } catch {
-          // Symlinks and regular files do not need permission restoration for cleanup.
+          void 0;
         }
         await rm(homeDir, { recursive: true, force: true });
       }

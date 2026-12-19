@@ -27,13 +27,18 @@ export function printStatus(status: ServiceStatus): void {
 
   console.log(`daemon: ${daemon.runtime.state}`);
   console.log(`supervision: ${daemon.supervision?.mode ?? 'unknown'}`);
-  console.log(`Slack: ${daemon.slack.state}`);
   console.log(`version: ${daemon.productVersion}`);
   if (daemon.agent.backend) console.log(`agent backend: ${daemon.agent.backend}`);
   if (daemon.agent.model) console.log(`model: ${daemon.agent.model}`);
-  if (daemon.admin) {
-    const address = `${daemon.admin.host}:${daemon.admin.port}`;
-    console.log(`admin: ${daemon.admin.state} (${address})`);
+  if (daemon.host) {
+    const hosts = daemon.host.hosts.length > 0 ? daemon.host.hosts.join(', ') : 'none';
+    console.log(`host: ${daemon.host.state} (${hosts}:${daemon.host.port})`);
+    if (daemon.host.tailscaleIps.length > 0) {
+      console.log(`tailscale: ${daemon.host.tailscaleIps.join(', ')}`);
+    }
+    if (daemon.host.magicDnsName) {
+      console.log(`magicDNS: ${daemon.host.magicDnsName}`);
+    }
   }
 }
 

@@ -10,9 +10,7 @@
     "process",
     "runtime",
     "productVersion",
-    "slack",
     "agent",
-    "admin",
     "activeWorkCount",
     "recentErrors"
   ],
@@ -80,31 +78,6 @@
       "type": "string",
       "minLength": 1
     },
-    "slack": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["state", "attempts", "nextRetryAt"],
-      "properties": {
-        "state": {
-          "type": "string",
-          "enum": [
-            "not_configured",
-            "connecting",
-            "connected",
-            "retrying",
-            "stopped"
-          ]
-        },
-        "attempts": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "nextRetryAt": {
-          "type": ["string", "null"],
-          "format": "date-time"
-        }
-      }
-    },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -119,22 +92,46 @@
         }
       }
     },
-    "admin": {
+    "host": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["state", "host", "port", "error"],
+      "required": [
+        "state",
+        "hostId",
+        "hosts",
+        "port",
+        "tailscaleIps",
+        "magicDnsName",
+        "error"
+      ],
       "properties": {
         "state": {
           "type": "string",
           "enum": ["starting", "listening", "failed", "stopped"]
         },
-        "host": {
-          "type": "string"
+        "hostId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "port": {
           "type": "integer",
           "minimum": 0,
           "maximum": 65535
+        },
+        "tailscaleIps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "magicDnsName": {
+          "type": ["string", "null"]
         },
         "error": {
           "oneOf": [
@@ -146,7 +143,7 @@
               "properties": {
                 "code": {
                   "type": "string",
-                  "const": "admin_bind_failed"
+                  "minLength": 1
                 }
               }
             }

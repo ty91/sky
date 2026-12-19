@@ -22,7 +22,7 @@ import type {
   OperationRegistry,
   OperationRequest,
 } from './operations.js';
-import type { AdminOverview, DaemonStatus, SystemSnapshot } from './types.js';
+import type { DaemonStatus } from './types.js';
 import type { WorkspacePromptSnapshot } from '../workspace-prompts.js';
 import type {
   HostIdentity,
@@ -40,19 +40,9 @@ export type ControlRestartResult =
   | { ok: true; instanceId: string }
   | { ok: false; code: string; message: string };
 
-export type AdminLoginGrant = {
-  token: string;
-  expiresAt: string;
-  host: string;
-  port: number;
-};
-
 export type ControlDependencies = {
   getStatus(): DaemonStatus;
-  getOverview?: () => AdminOverview | Promise<AdminOverview>;
-  getSystem?: () => SystemSnapshot | Promise<SystemSnapshot>;
   getRuntimeAdmin?: () => RuntimeAdmin | undefined;
-  issueAdminLogin?: () => AdminLoginGrant;
   requestRestart?: () => ControlRestartResult;
   operations?: OperationRegistry;
   logger?: JsonlLogger;
@@ -89,13 +79,10 @@ type SecretValueBody = {
 
 export type ControlExecuteRequest =
   | { type: 'status' }
-  | { type: 'overview' }
-  | { type: 'system.get' }
   | { type: 'sessions.list' }
   | { type: 'session.reset'; threadKey?: string; conversationId?: string }
   | { type: 'scheduler.jobs.list' }
   | { type: 'scheduler.job.cancel'; jobId: string }
-  | { type: 'admin.login.issue' }
   | { type: 'diagnostics' }
   | { type: 'workspace.prompts.get' }
   | { type: 'connections.get' }
@@ -121,51 +108,45 @@ export type ControlSubscribeRequest =
 export type ControlExecuteResult<Request extends ControlExecuteRequest> =
   Request extends { type: 'status' }
     ? DaemonStatus
-    : Request extends { type: 'overview' }
-      ? AdminOverview
-      : Request extends { type: 'system.get' }
-        ? SystemSnapshot
-      : Request extends { type: 'sessions.list' }
-        ? RuntimeSessionsSnapshot
-        : Request extends { type: 'session.reset' }
-          ? { reset: boolean }
-          : Request extends { type: 'scheduler.jobs.list' }
-            ? RuntimeScheduledJobsSnapshot
-            : Request extends { type: 'scheduler.job.cancel' }
-              ? { cancelled: true }
-      : Request extends { type: 'admin.login.issue' }
-        ? AdminLoginGrant
-        : Request extends { type: 'diagnostics' }
-          ? DiagnosticsReport
-          : Request extends { type: 'workspace.prompts.get' }
-            ? WorkspacePromptSnapshot
-          : Request extends { type: 'connections.get' } | { type: 'connections.check' }
-            ? ConnectionsSnapshot
-          : Request extends
-              | { type: 'configuration.get' }
-              | { type: 'configuration.patch' }
-              | { type: 'secret.put' }
-              | { type: 'secret.delete' }
-          ? ControlConfiguration
-          : Request extends { type: 'restart' }
-            ? { accepted: true; instanceId: string }
-            : Request extends { type: 'operation.create' }
-              ? { operationId: string }
-              : Request extends { type: 'operation.get' }
-                ? OperationRecord
-                : Request extends { type: 'logs.history' }
-                  ? LogHistory
-                  : Request extends { type: 'host.identity' }
-                    ? HostIdentity
-                    : Request extends { type: 'host.localToken.provision' }
-                      ? LocalTokenGrant
-                      : Request extends { type: 'host.pairing.create' }
-                        ? PairingCodeGrant
-                        : Request extends { type: 'host.devices.list' }
-                          ? { devices: PairedDevice[] }
-                          : Request extends { type: 'host.devices.revoke' }
-                            ? { revoked: boolean }
-                            : never;
+    : Request extends { type: 'sessions.list' }
+      ? RuntimeSessionsSnapshot
+      : Request extends { type: 'session.reset' }
+        ? { reset: boolean }
+        : Request extends { type: 'scheduler.jobs.list' }
+          ? RuntimeScheduledJobsSnapshot
+          : Request extends { type: 'scheduler.job.cancel' }
+            ? { cancelled: true }
+            : Request extends { type: 'diagnostics' }
+              ? DiagnosticsReport
+              : Request extends { type: 'workspace.prompts.get' }
+                ? WorkspacePromptSnapshot
+                : Request extends { type: 'connections.get' } | { type: 'connections.check' }
+                  ? ConnectionsSnapshot
+                  : Request extends
+                      | { type: 'configuration.get' }
+                      | { type: 'configuration.patch' }
+                      | { type: 'secret.put' }
+                      | { type: 'secret.delete' }
+                    ? ControlConfiguration
+                    : Request extends { type: 'restart' }
+                      ? { accepted: true; instanceId: string }
+                      : Request extends { type: 'operation.create' }
+                        ? { operationId: string }
+                        : Request extends { type: 'operation.get' }
+                          ? OperationRecord
+                          : Request extends { type: 'logs.history' }
+                            ? LogHistory
+                            : Request extends { type: 'host.identity' }
+                              ? HostIdentity
+                              : Request extends { type: 'host.localToken.provision' }
+                                ? LocalTokenGrant
+                                : Request extends { type: 'host.pairing.create' }
+                                  ? PairingCodeGrant
+                                  : Request extends { type: 'host.devices.list' }
+                                    ? { devices: PairedDevice[] }
+                                    : Request extends { type: 'host.devices.revoke' }
+                                      ? { revoked: boolean }
+                                      : never;
 
 export type ControlSubscribeResult<Request extends ControlSubscribeRequest> =
   Request extends { type: 'operation.events' } ? AsyncIterable<OperationEvent> : AsyncIterable<LogRecord>;
@@ -205,7 +186,6 @@ function errorStatus(code: string, context: ErrorContext): number {
     case 'secret_missing':
       return 422;
     case 'daemon_draining':
-    case 'admin_unavailable':
     case 'host_unavailable':
     case 'runtime_unavailable':
       return 503;
@@ -392,12 +372,6 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
         switch (request.type) {
           case 'status':
             return asResult<Request>(dependencies.getStatus());
-          case 'overview':
-            if (!dependencies.getOverview) throw new ControlError('not_found');
-            return asResult<Request>(await dependencies.getOverview());
-          case 'system.get':
-            if (!dependencies.getSystem) throw new ControlError('not_found');
-            return asResult<Request>(await dependencies.getSystem());
           case 'sessions.list':
             return asResult<Request>({ sessions: await runtimeAdmin().listSessions() });
           case 'session.reset':
@@ -416,9 +390,6 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
             if (result.reason === 'not_found') throw new ControlError('scheduled_job_not_found');
             throw new ControlError('scheduled_job_status_conflict', { status: result.status });
           }
-          case 'admin.login.issue':
-            if (!dependencies.issueAdminLogin) throw new ControlError('admin_unavailable');
-            return asResult<Request>(dependencies.issueAdminLogin());
           case 'diagnostics':
             if (!dependencies.getDiagnostics) throw new ControlError('not_found');
             return asResult<Request>(await dependencies.getDiagnostics());
@@ -430,11 +401,7 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
             return asResult<Request>(dependencies.connections.get());
           case 'connections.check':
             if (!dependencies.connections) throw new ControlError('not_found');
-            if (
-              request.target !== 'slack.bot' &&
-              request.target !== 'slack.app' &&
-              request.target !== 'agent'
-            ) {
+            if (request.target !== 'agent') {
               throw new ControlError('invalid_value');
             }
             return asResult<Request>(await dependencies.connections.check(request.target));

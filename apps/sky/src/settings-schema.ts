@@ -2,11 +2,6 @@ import { z } from 'zod';
 import { AGENT_EFFORT_LEVELS } from './agents/effort.js';
 import { createSkyHome } from './sky-home.js';
 
-const slackSettingsSchema = z.object({
-  botToken: z.string(),
-  appToken: z.string(),
-});
-
 const claudeAgentSdkSettingsSchema = z.object({
   oauthToken: z.string().min(1),
 });
@@ -14,7 +9,6 @@ const claudeAgentSdkSettingsSchema = z.object({
 function createSettingsSchema(defaultWorkspace: string) {
   return z
     .object({
-      slack: slackSettingsSchema,
       model: z.string().min(1),
       agentBackend: z.enum(['pi', 'claude-agent-sdk']).default('pi'),
       claudeAgentSdk: claudeAgentSdkSettingsSchema.optional(),
@@ -26,10 +20,22 @@ function createSettingsSchema(defaultWorkspace: string) {
 
 export type Settings = z.infer<ReturnType<typeof createSettingsSchema>>;
 
+function stripLegacySlackKey(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return raw;
+  }
+  if (!Object.hasOwn(raw, 'slack')) {
+    return raw;
+  }
+  const copy = { ...(raw as Record<string, unknown>) };
+  delete copy.slack;
+  return copy;
+}
+
 export function parseSettings(
   raw: unknown,
   options: { defaultWorkspace?: string } = {},
 ): Settings {
   const defaultWorkspace = options.defaultWorkspace ?? createSkyHome().workspaceDir;
-  return createSettingsSchema(defaultWorkspace).parse(raw);
+  return createSettingsSchema(defaultWorkspace).parse(stripLegacySlackKey(raw));
 }

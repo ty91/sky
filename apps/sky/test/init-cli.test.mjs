@@ -69,22 +69,20 @@ async function labeled(label, promise) {
 test('sky init configures an incomplete daemon through UDS and bootstraps idempotent prompts', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-init-cli-'));
   const workspace = path.join(homeDir, 'agent-workspace');
-  const botToken = 'xoxb-init-never-print-1234';
-  const appToken = 'xapp-init-never-print-5678';
-  const daemon = await startSkyd({ homeDir });
+  const oauthToken = 'sk-ant-oat01-init-never-print-1234';
+  const daemon = await startSkyd({ homeDir, configurationEnv: {} });
   try {
     assert.equal(
       (await labeled('initial status', getDaemonStatus(daemon.paths.socketFile))).runtime.state,
       'needs_configuration',
     );
     const input = JSON.stringify({
-      backend: 'pi',
+      backend: 'claude-agent-sdk',
       model: 'anthropic/test-model',
       effort: 'high',
       workspace,
       secrets: {
-        'slack.botToken': botToken,
-        'slack.appToken': appToken,
+        'claudeAgentSdk.oauthToken': oauthToken,
       },
     });
     const initialized = await runCli(
@@ -93,10 +91,11 @@ test('sky init configures an incomplete daemon through UDS and bootstraps idempo
       input,
     );
     assert.equal(initialized.code, 0, initialized.stderr || initialized.stdout);
-    assert.doesNotMatch(initialized.stdout + initialized.stderr, new RegExp(`${botToken}|${appToken}`));
+    assert.doesNotMatch(initialized.stdout + initialized.stderr, new RegExp(oauthToken));
     const output = JSON.parse(initialized.stdout);
     assert.equal(output.ok, true);
     assert.deepEqual(output.changedNonSecretFields.toSorted(), [
+      'agentBackend',
       'effort',
       'model',
       'workspace',
@@ -115,9 +114,9 @@ test('sky init configures an incomplete daemon through UDS and bootstraps idempo
     assert.equal(snapshot.complete, true);
     assert.equal(snapshot.activeRevision, null);
     assert.equal(snapshot.restartRequired, true);
-    assert.equal(snapshot.secrets['slack.botToken'].displayHint, 'xoxb-…1234');
-    assert.equal(snapshot.secrets['slack.appToken'].displayHint, 'xapp-…5678');
-    assert.doesNotMatch(JSON.stringify(snapshot), new RegExp(`${botToken}|${appToken}`));
+    assert.equal(snapshot.secrets['claudeAgentSdk.oauthToken'].configured, true);
+    assert.equal(snapshot.secrets['claudeAgentSdk.oauthToken'].source, 'stored');
+    assert.doesNotMatch(JSON.stringify(snapshot), new RegExp(oauthToken));
     assert.equal(
       (await labeled('configured status', getDaemonStatus(daemon.paths.socketFile))).runtime.state,
       'needs_configuration',
@@ -127,12 +126,12 @@ test('sky init configures an incomplete daemon through UDS and bootstraps idempo
     assert.deepEqual(settings, {
       schemaVersion: 1,
       revision: 1,
-      agentBackend: 'pi',
+      agentBackend: 'claude-agent-sdk',
       model: 'anthropic/test-model',
       effort: 'high',
       workspace,
     });
-    assert.doesNotMatch(JSON.stringify(settings), /xoxb-|xapp-/);
+    assert.doesNotMatch(JSON.stringify(settings), new RegExp(oauthToken));
     assert.equal(permissions(await lstat(daemon.paths.settingsFile)), 0o600);
     assert.equal(permissions(await lstat(daemon.paths.secretsFile)), 0o600);
     assert.equal(permissions(await lstat(workspace)), 0o700);
@@ -173,6 +172,7 @@ test('sky init configures an incomplete daemon through UDS and bootstraps idempo
     'replacement start',
     startSkyd({
       homeDir,
+      configurationEnv: {},
       startRuntime: async (settings) => {
         runtimeSettings = settings;
         return { close: async () => {} };
@@ -188,8 +188,7 @@ test('sky init configures an incomplete daemon through UDS and bootstraps idempo
       throw error;
     }
     assert.equal(replacementStatus.runtime.state, 'ready');
-    assert.equal(runtimeSettings.slack.botToken, botToken);
-    assert.equal(runtimeSettings.slack.appToken, appToken);
+    assert.equal(runtimeSettings.claudeAgentSdk.oauthToken, oauthToken);
     let applied;
     try {
       applied = await getConfiguration(replacement.paths.socketFile);
@@ -207,10 +206,9 @@ test('sky init configures an incomplete daemon through UDS and bootstraps idempo
 
 test('configuration routes preserve disk state on invalid and conflicting updates and never return secrets', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-configuration-control-'));
-  const daemon = await startSkyd({ homeDir });
-  const botToken = 'xoxb-control-secret-1111';
-  const replacementToken = 'xoxb-control-secret-2222';
-  const appToken = 'xapp-control-secret-3333';
+  const daemon = await startSkyd({ homeDir, configurationEnv: {} });
+  const oauthToken = 'sk-ant-oat01-control-secret-1111';
+  const replacementToken = 'sk-ant-oat01-control-secret-2222';
   try {
     const initial = await getConfiguration(daemon.paths.socketFile);
     assert.equal(initial.revision, 0);
@@ -221,7 +219,7 @@ test('configuration routes preserve disk state on invalid and conflicting update
     await assert.rejects(readFile(daemon.paths.settingsFile, 'utf8'), { code: 'ENOENT' });
 
     const configured = await patchConfiguration(daemon.paths.socketFile, 0, {
-      agentBackend: 'pi',
+      agentBackend: 'claude-agent-sdk',
       model: 'anthropic/control-model',
       workspace: daemon.paths.workspaceDir,
     });
@@ -236,25 +234,31 @@ test('configuration routes preserve disk state on invalid and conflicting update
     );
     assert.equal(await readFile(daemon.paths.settingsFile, 'utf8'), persisted);
 
-    let snapshot = await putSecret(daemon.paths.socketFile, 'slack.botToken', botToken);
-    snapshot = await putSecret(daemon.paths.socketFile, 'slack.appToken', appToken);
-    snapshot = await putSecret(daemon.paths.socketFile, 'slack.botToken', replacementToken);
+    let snapshot = await putSecret(
+      daemon.paths.socketFile,
+      'claudeAgentSdk.oauthToken',
+      oauthToken,
+    );
+    snapshot = await putSecret(
+      daemon.paths.socketFile,
+      'claudeAgentSdk.oauthToken',
+      replacementToken,
+    );
     assert.equal(snapshot.complete, true);
-    assert.equal(snapshot.secrets['slack.botToken'].configured, true);
-    assert.equal(snapshot.secrets['slack.botToken'].displayHint, 'xoxb-…2222');
+    assert.equal(snapshot.secrets['claudeAgentSdk.oauthToken'].configured, true);
     assert.doesNotMatch(
       JSON.stringify(snapshot),
-      new RegExp(`${botToken}|${replacementToken}|${appToken}`),
+      new RegExp(`${oauthToken}|${replacementToken}`),
     );
-    snapshot = await deleteSecret(daemon.paths.socketFile, 'slack.botToken');
-    assert.equal(snapshot.secrets['slack.botToken'].configured, false);
-    assert.equal(snapshot.complete, true);
+    snapshot = await deleteSecret(daemon.paths.socketFile, 'claudeAgentSdk.oauthToken');
+    assert.equal(snapshot.secrets['claudeAgentSdk.oauthToken'].configured, false);
+    assert.equal(snapshot.complete, false);
     await assert.rejects(
       putSecret(daemon.paths.socketFile, 'unknown.secret', 'never-print-this'),
       (error) => error instanceof ControlRequestError && error.code === 'unknown_secret',
     );
     const logs = await readFile(daemon.paths.logFile, 'utf8');
-    assert.doesNotMatch(logs, new RegExp(`${botToken}|${replacementToken}|${appToken}|never-print-this`));
+    assert.doesNotMatch(logs, new RegExp(`${oauthToken}|${replacementToken}|never-print-this`));
   } finally {
     await daemon.close();
     await rm(homeDir, { recursive: true, force: true });
@@ -270,14 +274,13 @@ test('sky init refuses to write configuration when the daemon is unavailable', a
       JSON.stringify({
         model: 'anthropic/offline',
         secrets: {
-          'slack.botToken': 'xoxb-offline-secret',
-          'slack.appToken': 'xapp-offline-secret',
+          'claudeAgentSdk.oauthToken': 'oauth-offline-secret',
         },
       }),
     );
     assert.equal(result.code, 1);
     assert.equal(JSON.parse(result.stdout).error.code, 'daemon_unavailable');
-    assert.doesNotMatch(result.stdout + result.stderr, /xoxb-offline-secret|xapp-offline-secret/);
+    assert.doesNotMatch(result.stdout + result.stderr, /oauth-offline-secret/);
     await assert.rejects(lstat(path.join(homeDir, '.sky')), { code: 'ENOENT' });
   } finally {
     await rm(homeDir, { recursive: true, force: true });
@@ -291,7 +294,6 @@ test('configuration mutation is rejected with a stable error while the daemon dr
   await writeFile(
     settingsFile,
     JSON.stringify({
-      slack: { botToken: 'xoxb-draining-secret', appToken: 'xapp-draining-secret' },
       model: 'anthropic/draining-model',
     }),
     { mode: 0o600 },
@@ -301,7 +303,7 @@ test('configuration mutation is rejected with a stable error while the daemon dr
     homeDir,
     supervisionMode: 'launchd',
     startRuntime: async (_settings, controller) => {
-      lease = controller.lease('slack_turn');
+      lease = controller.lease('agent_turn');
       return { close: async () => {} };
     },
   });
@@ -325,8 +327,6 @@ test('configuration mutation is rejected with a stable error while the daemon dr
   }
 });
 
-// Direct filesystem verification is intentional: symlink resolution and preservation are
-// load-bearing bootstrap invariants whose failures are more diagnostic at this seam.
 test('workspace bootstrap follows valid directory symlinks and rejects broken, cyclic, and file targets', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-workspace-bootstrap-'));
   try {
@@ -369,18 +369,19 @@ test('workspace bootstrap follows valid directory symlinks and rejects broken, c
   }
 });
 
-
-test('sky init completes agent setup without Slack credentials', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-init-optional-slack-'));
+test('sky init completes pi agent setup without secrets', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-init-pi-'));
   const daemon = await startSkyd({ homeDir, configurationEnv: {} });
   try {
-    const result = await runCli(['init', '--from-stdin', '--no-restart', '--json'], homeDir,
-      JSON.stringify({ backend: 'pi', model: 'anthropic/test-model' }));
+    const result = await runCli(
+      ['init', '--from-stdin', '--no-restart', '--json'],
+      homeDir,
+      JSON.stringify({ backend: 'pi', model: 'anthropic/test-model' }),
+    );
     assert.equal(result.code, 0, result.stderr || result.stdout);
     const configuration = await getConfiguration(daemon.paths.socketFile);
     assert.equal(configuration.complete, true);
-    assert.equal(configuration.secrets['slack.botToken'].configured, false);
-    assert.equal(configuration.secrets['slack.appToken'].configured, false);
+    assert.equal(configuration.secrets['claudeAgentSdk.oauthToken'].configured, false);
   } finally {
     await daemon.close();
     await rm(homeDir, { recursive: true, force: true });

@@ -40,7 +40,7 @@ async function waitForHost(child, socketPath, stderr) {
     assert.equal(child.signalCode, null, stderr());
     try {
       const document = await status(socketPath);
-      if (document.admin.state === 'listening') return document;
+      if (document.host?.state === 'listening') return document;
     } catch (error) {
       lastError = error;
     }
@@ -49,7 +49,7 @@ async function waitForHost(child, socketPath, stderr) {
   throw new Error(`bundled host did not start: ${lastError}\n${stderr()}`);
 }
 
-test('relocated Sky.app runs its host and embedded admin without Node.js or Bun', { timeout: 60_000 }, async () => {
+test('relocated Sky.app runs its host API without Node.js or Bun', { timeout: 60_000 }, async () => {
   assert.equal(process.platform, 'darwin');
   assert.equal(process.arch, 'arm64');
   const temporary = await mkdtemp('/tmp/sky-app-');
@@ -113,7 +113,7 @@ test('relocated Sky.app runs its host and embedded admin without Node.js or Bun'
     assert.equal(run(sky, ['--version']), manifest.version);
     assert.deepEqual(await readdir(tmp), []);
 
-    child = spawn(skyd, ['--foreground', '--admin-port', '0'], {
+    child = spawn(skyd, ['--foreground', '--host-port', '0'], {
       cwd: temporary, env, stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = '';
@@ -123,18 +123,13 @@ test('relocated Sky.app runs its host and embedded admin without Node.js or Bun'
     assert.equal(document.runtime.kind, 'standalone');
     assert.equal(document.runtime.state, 'needs_configuration');
     assert.equal(document.supervision.mode, 'foreground');
-    const origin = `http://127.0.0.1:${document.admin.port}`;
-    const response = await fetch(origin);
+    const origin = `http://127.0.0.1:${document.host.port}`;
+    const response = await fetch(`${origin}/v1/identity`);
     assert.equal(response.status, 200);
-    const html = await response.text();
-    assert.match(html, /Sky Admin/);
-    for (const extension of ['js', 'css']) {
-      const asset = html.match(new RegExp(`(?:src|href)="(/assets/[^"]+\\.${extension})"`))?.[1];
-      assert.ok(asset, html);
-      const resource = await fetch(`${origin}${asset}`);
-      assert.equal(resource.status, 200, asset);
-      assert.ok((await resource.text()).length > 0);
-    }
+    const identity = await response.json();
+    assert.equal(identity.protocolVersion, 1);
+    assert.equal(identity.productVersion, manifest.version);
+    assert.equal(identity.port, document.host.port);
     assert.equal((await readdir(skyHome)).includes('sky.db'), true);
     assert.deepEqual(await readdir(home), []);
     assert.equal(child.exitCode, null, stderr);

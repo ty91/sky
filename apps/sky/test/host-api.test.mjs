@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import { openScheduledJobStore } from '../dist/scheduler/store.js';
 import { startSkyd } from '../dist/skyd/app.js';
@@ -127,40 +130,11 @@ async function prepareConfiguredHome(homeDir) {
           value: 'sk-ant-oat01-host-test-token',
           updatedAt: '2026-08-03T00:00:00.000Z',
         },
-        'slack.botToken': {
-          value: 'xoxb-host-test',
-          updatedAt: '2026-08-03T00:00:00.000Z',
-        },
-        'slack.appToken': {
-          value: 'xapp-host-test',
-          updatedAt: '2026-08-03T00:00:00.000Z',
-        },
       },
     })}\n`,
     { mode: 0o600 },
   );
   return { skyRoot, workspace };
-}
-
-function createFakeSlackSdk() {
-  return {
-    createApp() {
-      return {
-        client: {
-          auth: { test: async () => ({ user_id: 'U_BOT' }) },
-          chat: { postMessage: async () => ({ ok: true }) },
-        },
-        start: async () => {},
-        stop: async () => {},
-        event: () => {},
-        message: () => {},
-        command: () => {},
-        action: () => {},
-        assistant: () => {},
-        error: () => {},
-      };
-    },
-  };
 }
 
 async function waitForRuntimeReady(daemon, timeoutMs = 5_000) {
@@ -397,7 +371,6 @@ test('host HTTP identity, UDS pairing/local-token, attachments, and persistent h
   const daemon1 = await startSkyd({
     homeDir,
     productVersion: 'host-test-1',
-    admin: false,
     hostApi: {
       host: '127.0.0.1',
       port: 0,
@@ -405,7 +378,6 @@ test('host HTTP identity, UDS pairing/local-token, attachments, and persistent h
       detectMagicDnsName: async () => 'mini.tailnet.ts.net',
     },
     runtimeDependencies: {
-      slackSdk: createFakeSlackSdk(),
       createSession: createFakeSessionFactory(async (_text, emit) => {
         emit({ type: 'text_delta', delta: 'ok' });
         emit({ type: 'assistant_message', text: 'ok' });
@@ -584,7 +556,6 @@ test('host HTTP identity, UDS pairing/local-token, attachments, and persistent h
 
   const daemon2 = await startSkyd({
     homeDir,
-    admin: false,
     hostApi: { host: '127.0.0.1', port: 0, detectMagicDnsName: async () => null },
   });
   try {
@@ -608,14 +579,12 @@ test('host WebSocket supports 2-tier subscriptions, streaming, idempotency, abor
     homeDir,
     productVersion: 'ws-test-1',
     supervisionMode: 'launchd',
-    admin: false,
     hostApi: {
       host: '127.0.0.1',
       port: 0,
       detectMagicDnsName: async () => null,
     },
     runtimeDependencies: {
-      slackSdk: createFakeSlackSdk(),
       createSession: createFakeSessionFactory(
         async (text, emit) => {
           turnCount += 1;
@@ -929,7 +898,6 @@ test('host API keeps 127.0.0.1 alive when a secondary Tailscale IP fails to bind
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-host-bind-fallback-'));
   const daemon = await startSkyd({
     homeDir,
-    admin: false,
     hostApi: {
       port: 0,
       interfaces: {
@@ -948,6 +916,102 @@ test('host API keeps 127.0.0.1 alive when a secondary Tailscale IP fails to bind
     assert.deepEqual(identity.tailscaleIps, ['100.127.254.253']);
   } finally {
     await daemon.close();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('startSkyd enables hostApi by default and exposes status.host', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-host-default-'));
+  const previousPort = process.env.SKY_HOST_PORT;
+  process.env.SKY_HOST_PORT = '0';
+  let daemon;
+  try {
+    daemon = await startSkyd({ homeDir });
+    const daemonStatus = daemon.status();
+    assert.ok(daemonStatus.host);
+    assert.equal(daemonStatus.host.state, 'listening');
+    assert.ok(daemonStatus.host.port > 0);
+    assert.ok(daemonStatus.host.hosts.includes('127.0.0.1'));
+    assert.equal(daemonStatus.host.error, null);
+    assert.equal('slack' in daemonStatus, false);
+    assert.equal('admin' in daemonStatus, false);
+
+    const identityRes = await httpRequest(daemonStatus.host.port, 'GET', '/v1/identity');
+    assert.equal(identityRes.statusCode, 200);
+    assert.equal(JSON.parse(identityRes.body).hostId, daemonStatus.host.hostId);
+  } finally {
+    if (previousPort === undefined) delete process.env.SKY_HOST_PORT;
+    else process.env.SKY_HOST_PORT = previousPort;
+    await daemon?.close();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('sky pair CLI prints pairing code in JSON and human modes and exchanges cleanly', async () => {
+  const execFileAsync = promisify(execFile);
+  const appRoot = fileURLToPath(new URL('..', import.meta.url));
+  const skyEntrypoint = path.join(appRoot, 'dist', 'index.js');
+  const runSkyCli = async (args, env) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [skyEntrypoint, ...args], {
+        encoding: 'utf8',
+        env,
+      });
+      return { code: 0, stdout, stderr };
+    } catch (error) {
+      return {
+        code: typeof error.code === 'number' ? error.code : 1,
+        stdout: error.stdout ?? '',
+        stderr: error.stderr ?? '',
+      };
+    }
+  };
+
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-pair-cli-'));
+  const env = { ...process.env, HOME: homeDir };
+  delete env.SKY_HOME;
+
+  try {
+    const offline = await runSkyCli(['pair', '--json'], env);
+    assert.equal(offline.code, 1);
+    assert.equal(JSON.parse(offline.stdout).error.code, 'daemon_unavailable');
+
+    const daemon = await startSkyd({
+      homeDir,
+      hostApi: {
+        host: '127.0.0.1',
+        port: 0,
+        interfaces: {
+          lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+          utun4: [{ address: '100.77.88.99', family: 'IPv4', internal: false }],
+        },
+        detectMagicDnsName: async () => 'mini.tailnet.ts.net',
+      },
+    });
+    try {
+      const jsonResult = await runSkyCli(['pair', '--label', 'iPhone', '--json'], env);
+      assert.equal(jsonResult.code, 0, jsonResult.stderr || jsonResult.stdout);
+      const grant = JSON.parse(jsonResult.stdout);
+      assert.match(grant.code, /^[A-Z0-9]{8}$/);
+      assert.equal(grant.hostId, daemon.status().host.hostId);
+      assert.equal(grant.port, daemon.hostApi.port);
+      assert.ok(grant.endpoints.includes('https://mini.tailnet.ts.net'));
+
+      const exchanged = await httpRequest(daemon.hostApi.port, 'POST', '/v1/pair', {
+        body: { code: grant.code, deviceName: 'My iPhone', platform: 'ios' },
+      });
+      assert.equal(exchanged.statusCode, 201, exchanged.body);
+      assert.equal(JSON.parse(exchanged.body).device.name, 'My iPhone');
+
+      const humanResult = await runSkyCli(['pair'], env);
+      assert.equal(humanResult.code, 0, humanResult.stderr || humanResult.stdout);
+      assert.match(humanResult.stdout, /^Pairing code: [A-Z0-9]{8}$/m);
+      assert.match(humanResult.stdout, /Host ID:/);
+      assert.match(humanResult.stdout, /https:\/\/mini\.tailnet\.ts\.net/);
+    } finally {
+      await daemon.close();
+    }
+  } finally {
     await rm(homeDir, { recursive: true, force: true });
   }
 });

@@ -1,6 +1,6 @@
 import type { ConversationManager, ConversationSummary } from '../conversation/manager.js';
+import { LEGACY_SLACK_PROVIDER } from '../conversation/store.js';
 import type { ScheduledJob, ScheduledJobStore } from '../scheduler/types.js';
-import { SLACK_THREAD_LINK_PROVIDER } from '../slack/thread-id.js';
 
 export type RuntimeSessionSummary = {
   conversationId: string;
@@ -52,7 +52,7 @@ function toSessionSummary(conversation: ConversationSummary): RuntimeSessionSumm
   return {
     conversationId: conversation.conversationId,
     threadKey:
-      conversation.links.find((link) => link.provider === SLACK_THREAD_LINK_PROVIDER)?.externalId ?? null,
+      conversation.links.find((link) => link.provider === LEGACY_SLACK_PROVIDER)?.externalId ?? null,
     backendSessionId: conversation.sessionId,
     backend: conversation.backend,
     model: conversation.model,
@@ -92,7 +92,7 @@ export function createRuntimeAdmin(
 
     async resetSession(target) {
       const conversationId = 'threadKey' in target
-        ? conversationManager.find({ provider: SLACK_THREAD_LINK_PROVIDER, externalId: target.threadKey })
+        ? conversationManager.find({ provider: LEGACY_SLACK_PROVIDER, externalId: target.threadKey })
         : conversationManager.get(target.conversationId)?.id;
       if (conversationId === undefined) return { reset: false };
       return { reset: await conversationManager.purge(conversationId) };

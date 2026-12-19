@@ -44,8 +44,6 @@ export const doctorCommand = new Command('doctor')
       let report: DiagnosticsReport;
       try {
         report = await getDaemonDiagnostics(home.socketFile);
-        // The daemon cannot detect that it is stale, so compare from here. A
-        // daemon predating this check still answers the status request.
         const daemonVersion = await daemonProductVersion(home.socketFile);
         if (daemonVersion) report = withDaemonVersionDrift(report, daemonVersion);
       } catch (error) {

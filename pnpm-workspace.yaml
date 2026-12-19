@@ -5,9 +5,5 @@ allowBuilds:
   protobufjs: false
 minimumReleaseAgeExclude:
   - cron-parser@5.7.0
-packageExtensions:
-  react-router@7.18.2:
-    peerDependencies:
-      '@types/react': ^19.2.18
 packages:
   - apps/*

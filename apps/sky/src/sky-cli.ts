@@ -1,5 +1,4 @@
 import { Command } from 'commander';
-import { adminCommand } from './commands/admin.js';
 import { doctorCommand } from './commands/doctor.js';
 import { dreamCommand } from './commands/dream.js';
 import { importSlackDmCommand } from './commands/import-slack-dm.js';
@@ -7,9 +6,9 @@ import { initCommand } from './commands/init.js';
 import { logsCommand } from './commands/logs.js';
 import { memoryCommand } from './commands/memory.js';
 import { operationCommand } from './commands/operation.js';
+import { pairCommand } from './commands/pair.js';
 import { restartCommand } from './commands/restart.js';
 import { serviceCommand } from './commands/service.js';
-import { slackCommand } from './commands/slack.js';
 import { startCommand } from './commands/start.js';
 import { statusCommand } from './commands/status.js';
 import { stopCommand } from './commands/stop.js';
@@ -19,7 +18,7 @@ import { PRODUCT_VERSION } from './product-version.js';
 export async function runSky(userArgs: readonly string[]): Promise<void> {
   const program = new Command()
     .name('sky')
-    .description('Pi coding agent chatbot for Slack')
+    .description('Personal AI host CLI')
     .version(PRODUCT_VERSION);
 
   program.addCommand(startCommand);
@@ -34,8 +33,7 @@ export async function runSky(userArgs: readonly string[]): Promise<void> {
   program.addCommand(operationCommand);
   program.addCommand(doctorCommand);
   program.addCommand(initCommand);
-  program.addCommand(adminCommand);
-  program.addCommand(slackCommand);
+  program.addCommand(pairCommand);
   program.addCommand(importSlackDmCommand);
 
   await program.parseAsync(userArgs, { from: 'user' });

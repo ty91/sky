@@ -18,12 +18,26 @@ function readLegacySlackToken(skyHome: SkyHome): string | undefined {
     return undefined;
   }
 
-  if (parsed && typeof parsed === 'object' && 'slack' in parsed) {
-    const slack = (parsed as { slack?: unknown }).slack;
-    if (slack && typeof slack === 'object' && 'botToken' in slack) {
-      const botToken = (slack as { botToken?: unknown }).botToken;
-      if (typeof botToken === 'string' && botToken.trim().length > 0) {
-        return botToken.trim();
+  if (parsed && typeof parsed === 'object') {
+    if ('secrets' in parsed) {
+      const secrets = (parsed as { secrets?: unknown }).secrets;
+      if (secrets && typeof secrets === 'object' && 'slack.botToken' in secrets) {
+        const stored = (secrets as Record<string, unknown>)['slack.botToken'];
+        if (stored && typeof stored === 'object' && 'value' in stored) {
+          const value = (stored as { value?: unknown }).value;
+          if (typeof value === 'string' && value.trim().length > 0) {
+            return value.trim();
+          }
+        }
+      }
+    }
+    if ('slack' in parsed) {
+      const slack = (parsed as { slack?: unknown }).slack;
+      if (slack && typeof slack === 'object' && 'botToken' in slack) {
+        const botToken = (slack as { botToken?: unknown }).botToken;
+        if (typeof botToken === 'string' && botToken.trim().length > 0) {
+          return botToken.trim();
+        }
       }
     }
   }

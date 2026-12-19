@@ -75,7 +75,7 @@ test('the Node.js sky wrapper preserves its version and help contract', () => {
   const help = runNodeEntrypoint('index', ['--help']);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /^Usage: sky \[options\] \[command\]/m);
-  assert.match(help.stdout, /^  admin \[options\]/m);
+  assert.match(help.stdout, /^  pair \[options\]/m);
 });
 
 test('the Node.js skyd wrapper preserves its version, help, and explicit foreground contract', () => {

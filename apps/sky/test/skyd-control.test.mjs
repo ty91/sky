@@ -16,7 +16,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createSlackSdk } from './helpers/slack-sdk.mjs';
 import { createConfiguration } from '../dist/configuration.js';
 import { startSkyd } from './helpers/start-skyd.mjs';
 import { ControlError } from '../dist/skyd/control.js';
@@ -57,7 +56,6 @@ async function writeValidSettings(homeDir) {
   await writeFile(
     settingsFile,
     JSON.stringify({
-      slack: { botToken: 'xoxb-test', appToken: 'xapp-test' },
       model: 'anthropic/test-model',
       agentBackend: 'pi',
     }),
@@ -353,7 +351,6 @@ test('GET /status stays available without settings and exposes stable control er
       assert.equal(status.runtime.kind, 'node');
       assert.equal(status.process.pid, process.pid);
       assert.equal(status.process.state, 'running');
-      assert.equal(status.slack.state, 'not_configured');
       assert.deepEqual(status.agent, { backend: null, model: null });
       assert.equal(status.activeWorkCount, 0);
       assert.deepEqual(status.recentErrors.map(({ code }) => code), ['settings_missing']);
@@ -401,7 +398,7 @@ test('POST /restart drains active work over UDS before a supervised replacement 
       homeDir,
       supervisionMode: 'launchd',
       startRuntime: async (_settings, runtimeController) => {
-        lease = runtimeController.lease('slack_turn');
+        lease = runtimeController.lease('agent_turn');
         return {
           close: async () => {
             runtimeClosed = true;
@@ -603,9 +600,6 @@ test('a symlink settings file is not modified and leaves the daemon controllable
   });
 });
 
-// Direct file verification is intentional: rotation and permissions are
-// load-bearing operational invariants whose failures are otherwise difficult
-// to diagnose through GET /status.
 test('structured logs rotate with bounded archives and redact secret-shaped values', async () => {
   await withTempHome(async (homeDir) => {
     const logFile = path.join(homeDir, 'skyd.jsonl');
@@ -706,7 +700,7 @@ test('maintenance operations are single-flight, observable, and included in daem
   });
 });
 
-test('maintenance ticker uses the next five-minute KST occurrence while Slack reconnects', async () => {
+test('maintenance ticker uses the next five-minute KST occurrence in standalone mode', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
     await writeMaintenanceState(homeDir, '2026-08-09');
@@ -714,8 +708,6 @@ test('maintenance ticker uses the next five-minute KST occurrence while Slack re
     const starts = [];
     const daemon = await startSkyd({
       homeDir,
-      runtimeDependencies: { slackSdk: createSlackSdk({ authenticate: async () => { throw new Error('Slack is unavailable.'); } }).sdk },
-      backoff: { baseMs: 60_000, maxMs: 60_000, jitterRatio: 0 },
       runOperation: async (request) => {
         starts.push(request);
         return { ok: true };
@@ -727,11 +719,10 @@ test('maintenance ticker uses the next five-minute KST occurrence while Slack re
       },
     });
     try {
-      const degraded = await waitForStatus(
+      await waitForStatus(
         daemon.paths.socketFile,
-        (status) => status.runtime.state === 'ready' && status.slack.state === 'retrying',
+        (status) => status.runtime.state === 'ready',
       );
-      assert.equal(degraded.slack.state, 'retrying');
       assert.deepEqual(clock.delays(), [30_000]);
 
       await clock.advanceBy(5 * 60 * 1_000 - 1);
@@ -1432,7 +1423,6 @@ test('operation records and events obey their retention bounds', async () => {
         const { operationId } = await createOperation(daemon.paths.socketFile, { type: 'memory' });
         ids.push(operationId);
         for await (const event of watchOperation(daemon.paths.socketFile, operationId)) {
-          // Completion of the stream is the observable completion barrier.
           assert.ok(event.sequence > 0);
         }
       }

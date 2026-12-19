@@ -20,11 +20,9 @@ import {
   type SkyHome,
 } from './sky-home.js';
 
-export const SECRET_NAMES = [
-  'slack.botToken',
-  'slack.appToken',
-  'claudeAgentSdk.oauthToken',
-] as const;
+export const SECRET_NAMES = ['claudeAgentSdk.oauthToken'] as const;
+
+const LEGACY_IGNORED_SECRET_NAMES = new Set(['slack.botToken', 'slack.appToken']);
 
 export type SecretName = (typeof SECRET_NAMES)[number];
 
@@ -105,6 +103,7 @@ type StoredSecret = { value: string; updatedAt: string };
 type SecretsDocument = {
   schemaVersion: 1;
   secrets: Partial<Record<SecretName, StoredSecret>>;
+  preservedLegacySecrets: Record<string, unknown>;
 };
 
 export type SecretStoreSnapshot = {
@@ -214,7 +213,7 @@ function isSecretName(value: string): value is SecretName {
 }
 
 function parseSecretsDocument(raw: unknown): SecretsDocument {
-  if (raw === undefined) return { schemaVersion: 1, secrets: {} };
+  if (raw === undefined) return { schemaVersion: 1, secrets: {}, preservedLegacySecrets: {} };
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ConfigurationError('secrets_invalid', 'Secret storage is not valid.');
   }
@@ -229,7 +228,12 @@ function parseSecretsDocument(raw: unknown): SecretsDocument {
     throw new ConfigurationError('secrets_invalid', 'Secret storage is not valid.');
   }
   const secrets: Partial<Record<SecretName, StoredSecret>> = {};
+  const preservedLegacySecrets: Record<string, unknown> = {};
   for (const [name, stored] of Object.entries(candidate.secrets as Record<string, unknown>)) {
+    if (LEGACY_IGNORED_SECRET_NAMES.has(name)) {
+      preservedLegacySecrets[name] = stored;
+      continue;
+    }
     if (
       !isSecretName(name) ||
       stored === null ||
@@ -249,23 +253,28 @@ function parseSecretsDocument(raw: unknown): SecretsDocument {
     }
     secrets[name] = { value: entry.value, updatedAt: entry.updatedAt };
   }
-  return { schemaVersion: 1, secrets };
+  return { schemaVersion: 1, secrets, preservedLegacySecrets };
 }
 
-function displayHint(name: SecretName, value: string): string | null {
-  const prefix = name === 'slack.botToken' ? 'xoxb-' : name === 'slack.appToken' ? 'xapp-' : null;
-  if (!prefix || !value.startsWith(prefix) || value.length < prefix.length + 4) return null;
-  return `${prefix}…${value.slice(-4)}`;
+function serializeSecretsDocument(document: SecretsDocument): {
+  schemaVersion: 1;
+  secrets: Record<string, unknown>;
+} {
+  return {
+    schemaVersion: 1,
+    secrets: {
+      ...document.preservedLegacySecrets,
+      ...document.secrets,
+    },
+  };
+}
+
+function displayHint(_name: SecretName, _value: string): string | null {
+  return null;
 }
 
 function assertSecretValue(name: SecretName, value: unknown): asserts value is string {
-  const prefix = name === 'slack.botToken' ? 'xoxb-' : name === 'slack.appToken' ? 'xapp-' : null;
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.includes('\0') ||
-    (prefix !== null && !value.startsWith(prefix))
-  ) {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) {
     throw new ConfigurationError('invalid_value', `The value for ${name} is invalid.`);
   }
 }
@@ -302,7 +311,7 @@ export function createSecureFileSecretStore(
       readPrivateJson(home.secretsFile, 'secrets', !options.readOnly),
     );
   const writeDocument = (document: SecretsDocument) => {
-    atomicWriteJson(home.secretsFile, document, 'secrets');
+    atomicWriteJson(home.secretsFile, serializeSecretsDocument(document), 'secrets');
     return snapshotFromSecrets(document);
   };
 
@@ -361,10 +370,6 @@ function settingsFromDocument(document: SettingsDocument, secrets: SecretStoreSn
     model: document.model,
     ...(document.effort ? { effort: document.effort } : {}),
     workspace: document.workspace,
-    slack: {
-      botToken: secrets.values['slack.botToken'] ?? '',
-      appToken: secrets.values['slack.appToken'] ?? '',
-    },
     ...(secrets.values['claudeAgentSdk.oauthToken']
       ? { claudeAgentSdk: { oauthToken: secrets.values['claudeAgentSdk.oauthToken'] } }
       : {}),
@@ -411,14 +416,18 @@ export function createConfiguration(
       !Array.isArray(rawSettings) &&
       Object.hasOwn(rawSettings, 'schemaVersion')
     ) {
-      const version = (rawSettings as Record<string, unknown>).schemaVersion;
+      const candidate = rawSettings as Record<string, unknown>;
+      const version = candidate.schemaVersion;
       if (version !== 1) {
         throw new ConfigurationError(
           'settings_version_unsupported',
           'The settings schema version is unsupported.',
         );
       }
-      const result = settingsDocumentSchema.safeParse(rawSettings);
+      const normalized = Object.hasOwn(candidate, 'slack')
+        ? Object.fromEntries(Object.entries(candidate).filter(([key]) => key !== 'slack'))
+        : candidate;
+      const result = settingsDocumentSchema.safeParse(normalized);
       if (!result.success) {
         throw new ConfigurationError('settings_invalid', 'Settings are not valid.');
       }
@@ -431,13 +440,9 @@ export function createConfiguration(
     } catch {
       throw new ConfigurationError('settings_invalid', 'Settings are not valid.');
     }
-    const migratedValues: Partial<Record<SecretName, string>> = {
-      'slack.botToken': legacy.slack.botToken,
-      'slack.appToken': legacy.slack.appToken,
-      ...(legacy.claudeAgentSdk?.oauthToken
-        ? { 'claudeAgentSdk.oauthToken': legacy.claudeAgentSdk.oauthToken }
-        : {}),
-    };
+    const migratedValues: Partial<Record<SecretName, string>> = legacy.claudeAgentSdk?.oauthToken
+      ? { 'claudeAgentSdk.oauthToken': legacy.claudeAgentSdk.oauthToken }
+      : {};
     try {
       for (const [name, value] of Object.entries(migratedValues) as Array<
         [SecretName, string]
@@ -475,6 +480,7 @@ export function createConfiguration(
               ];
             }),
           ),
+          preservedLegacySecrets: {},
         })
       : secretStore.importLegacy(migratedValues);
     const settings: SettingsDocument = {
@@ -527,12 +533,11 @@ export function createConfiguration(
         metadata['claudeAgentSdk.oauthToken'].configured);
     const runtimeSettings = settings
       ? settingsFromDocument(settings, secrets)
-      : {
+      : ({
           agentBackend: publicSettings.agentBackend,
           model: '',
           workspace: publicSettings.workspace,
-          slack: { botToken: '', appToken: '' },
-        } satisfies Settings;
+        } satisfies Settings);
     return {
       public: {
         schemaVersion: 1,
@@ -565,8 +570,8 @@ export function createConfiguration(
       const resolved = settingsFromDocument(settings, secrets);
       const metadata = inspect().public.secrets;
       if (
-        (settings.agentBackend === 'claude-agent-sdk' &&
-          !metadata['claudeAgentSdk.oauthToken'].configured)
+        settings.agentBackend === 'claude-agent-sdk' &&
+        !metadata['claudeAgentSdk.oauthToken'].configured
       ) {
         throw new ConfigurationError(
           'secret_missing',

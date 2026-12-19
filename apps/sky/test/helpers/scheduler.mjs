@@ -1,5 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHostEventBus } from '../../dist/conversation/events.js';
 import { createConversationManager } from '../../dist/conversation/manager.js';
+import { createConversationService } from '../../dist/conversation/service.js';
 import { openConversationStore } from '../../dist/conversation/store.js';
+import { createNativeScheduledDispatcher } from '../../dist/scheduler/native-dispatcher.js';
+import { createSkyHome, prepareSkyHome } from '../../dist/sky-home.js';
 
 export function createSchedulerConversationManager({ finalText, error, store = openConversationStore(':memory:') } = {}) {
   const prompts = [];
@@ -37,5 +44,54 @@ export function createSchedulerConversationManager({ finalText, error, store = o
     prompts,
     sessions,
     store,
+  };
+}
+
+export function createNativeSchedulerHarness({
+  finalText = 'ok',
+  error,
+  scheduledJobStore,
+  agent = { name: 'main', systemPrompt: 'system' },
+} = {}) {
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), 'sky-native-scheduler-'));
+  const skyHome = createSkyHome({ rootDir });
+  prepareSkyHome(skyHome);
+  const store = openConversationStore(skyHome);
+  const { manager, prompts, sessions } = createSchedulerConversationManager({
+    finalText,
+    error,
+    store,
+  });
+  const eventBus = createHostEventBus();
+  const events = [];
+  const unsubscribe = eventBus.subscribe((event) => events.push(event));
+  const conversationService = createConversationService({
+    store,
+    conversationManager: manager,
+    eventBus,
+    skyHome,
+    agentConfigFactory: () => agent,
+  });
+  const dispatcher = createNativeScheduledDispatcher({
+    conversationService,
+    scheduledJobStore,
+    agent,
+  });
+
+  return {
+    dispatcher,
+    conversationService,
+    manager,
+    store,
+    eventBus,
+    events,
+    prompts,
+    sessions,
+    async close() {
+      unsubscribe();
+      await manager.closeAll();
+      store.close();
+      rmSync(rootDir, { recursive: true, force: true });
+    },
   };
 }

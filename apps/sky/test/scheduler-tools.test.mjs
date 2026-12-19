@@ -1,17 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSlackAgentConfig } from '../dist/slack/agent.js';
+import { createScheduledToolSpecs } from '../dist/agents/tools/schedule.js';
 import { openScheduledJobStore } from '../dist/scheduler/store.js';
 
-test('main agent can schedule a reminder for the current Slack channel', async () => {
+test('scheduled tools can schedule a reminder for the app target', async () => {
   const store = openScheduledJobStore(':memory:');
-  const agent = createSlackAgentConfig({
-    systemPrompt: 'system',
-    scheduledJobStore: store,
-    schedulerClock: () => 1_700_000_000_000,
-    schedulerIdFactory: () => 'job-1',
+  const tools = createScheduledToolSpecs({
+    store,
+    channelId: 'app',
+    now: () => 1_700_000_000_000,
+    createId: () => 'job-1',
   });
-  const tools = agent.customToolsFactory({ conversationId: 'conversation-1', links: [{ provider: 'slack', externalId: 'D123:1777901000.000000' }] });
   const schedule = tools.find((tool) => tool.name === 'schedule_reminder');
 
   const result = await schedule.execute({
@@ -27,7 +26,7 @@ test('main agent can schedule a reminder for the current Slack channel', async (
     title: '국제운전면허증 신청',
     when: '2027-01-15T00:00:00.000Z',
     timezone: 'Asia/Seoul',
-    channelId: 'D123',
+    channelId: 'app',
   });
   const list = tools.find((tool) => tool.name === 'list_scheduled');
   assert.deepEqual((await list.execute({})).details, {
@@ -37,7 +36,7 @@ test('main agent can schedule a reminder for the current Slack channel', async (
         title: '국제운전면허증 신청',
         when: '2027-01-15T00:00:00.000Z',
         timezone: 'Asia/Seoul',
-        channelId: 'D123',
+        channelId: 'app',
         status: 'pending',
       },
     ],
@@ -46,7 +45,7 @@ test('main agent can schedule a reminder for the current Slack channel', async (
   store.close();
 });
 
-test('main agent can list pending reminders', async () => {
+test('scheduled tools can list pending reminders', async () => {
   const store = openScheduledJobStore(':memory:');
   store.create({
     id: 'job-1',
@@ -54,16 +53,15 @@ test('main agent can list pending reminders', async () => {
     kind: 'once',
     nextRunAt: 1_799_971_200_000,
     timezone: 'Asia/Seoul',
-    targetChannel: 'D123',
+    targetChannel: 'app',
     threadStrategy: 'new-root',
     deliveryMode: 'agent',
     prompt: '여권을 챙기라고 알려줘',
     createdAt: 1_700_000_000_000,
   });
-  const agent = createSlackAgentConfig({ systemPrompt: 'system', scheduledJobStore: store });
-  const list = agent
-    .customToolsFactory({ conversationId: 'conversation-1', links: [{ provider: 'slack', externalId: 'D123:1777901000.000000' }] })
-    .find((tool) => tool.name === 'list_scheduled');
+  const list = createScheduledToolSpecs({ store, channelId: 'app' }).find(
+    (tool) => tool.name === 'list_scheduled',
+  );
 
   const result = await list.execute({});
 
@@ -76,7 +74,7 @@ test('main agent can list pending reminders', async () => {
         title: '여권 챙기기',
         when: '2027-01-15T00:00:00.000Z',
         timezone: 'Asia/Seoul',
-        channelId: 'D123',
+        channelId: 'app',
         status: 'pending',
       },
     ],
@@ -85,7 +83,7 @@ test('main agent can list pending reminders', async () => {
   store.close();
 });
 
-test('main agent can cancel a pending reminder', async () => {
+test('scheduled tools can cancel a pending reminder', async () => {
   const store = openScheduledJobStore(':memory:');
   store.create({
     id: 'job-1',
@@ -93,19 +91,15 @@ test('main agent can cancel a pending reminder', async () => {
     kind: 'once',
     nextRunAt: 1_799_971_200_000,
     timezone: 'Asia/Seoul',
-    targetChannel: 'D123',
+    targetChannel: 'app',
     threadStrategy: 'new-root',
     deliveryMode: 'agent',
     prompt: '여권을 챙기라고 알려줘',
     createdAt: 1_700_000_000_000,
   });
-  const agent = createSlackAgentConfig({ systemPrompt: 'system', scheduledJobStore: store });
-  const cancel = agent
-    .customToolsFactory({ conversationId: 'conversation-1', links: [{ provider: 'slack', externalId: 'D123:1777901000.000000' }] })
-    .find((tool) => tool.name === 'cancel_scheduled');
-  const list = agent
-    .customToolsFactory({ conversationId: 'conversation-1', links: [{ provider: 'slack', externalId: 'D123:1777901000.000000' }] })
-    .find((tool) => tool.name === 'list_scheduled');
+  const tools = createScheduledToolSpecs({ store, channelId: 'app' });
+  const cancel = tools.find((tool) => tool.name === 'cancel_scheduled');
+  const list = tools.find((tool) => tool.name === 'list_scheduled');
 
   const result = await cancel.execute({ id: 'job-1' });
 
@@ -119,21 +113,4 @@ test('main agent can cancel a pending reminder', async () => {
   assert.deepEqual(repeated.details, { id: 'job-1', cancelled: false });
 
   store.close();
-});
-
-test('a conversation without a Slack link gets no Slack file or reminder tools', () => {
-  const agent = createSlackAgentConfig({
-    systemPrompt: 'system',
-    scheduledJobStore: openScheduledJobStore(':memory:'),
-    slackFileUploaderProvider: () => ({ uploadFiles: async () => [] }),
-  });
-
-  assert.deepEqual(agent.customToolsFactory({ conversationId: 'app-conversation', links: [] }), []);
-  assert.deepEqual(
-    agent.customToolsFactory({
-      conversationId: 'other-conversation',
-      links: [{ provider: 'other', externalId: 'D123:1777901000.000000' }],
-    }),
-    [],
-  );
 });

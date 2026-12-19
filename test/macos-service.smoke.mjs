@@ -59,7 +59,7 @@ test('SMAppService retains a host across app exits and preserves data through st
     plist.EnvironmentVariables.SKY_HOME = skyHome;
     plist.EnvironmentVariables.HOME = path.join(temporary, 'home');
     plist.EnvironmentVariables.PI_CODING_AGENT_DIR = path.join(temporary, 'pi');
-    plist.ProgramArguments.push('--admin-port', '0');
+    plist.ProgramArguments.push('--host-port', '0');
     await writeFile(plistFile, JSON.stringify(plist));
     run('/usr/bin/plutil', ['-convert', 'xml1', plistFile]);
     if (process.env.SKY_DESKTOP_SIGNER) {

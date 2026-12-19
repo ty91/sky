@@ -18,20 +18,21 @@ async function waitFor(socketFile, predicate) {
   assert.fail('Daemon did not reach the expected state.');
 }
 
-for (const partial of [false, true]) {
-test(`a daemon with ${partial ? 'partial' : 'no'} Slack configuration accepts internal conversations`, async () => {
+test('a standalone daemon accepts internal conversations and persists sessions', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sky-independent-'));
   const skyHome = createSkyHome({ rootDir });
   prepareSkyHome(skyHome);
   const configuration = createConfiguration(skyHome, { env: {} });
   configuration.patch(0, { agentBackend: 'claude-agent-sdk', model: 'anthropic/test' });
   configuration.setSecret('claudeAgentSdk.oauthToken', 'test-oauth');
-  if (partial) configuration.setSecret('slack.botToken', 'xoxb-partial');
-  const daemon = await startSkyd({ skyHome, configurationEnv: {}, runtimeDependencies: { createSession: createAgentSdk() } });
+  const daemon = await startSkyd({
+    skyHome,
+    configurationEnv: {},
+    runtimeDependencies: { createSession: createAgentSdk() },
+  });
   try {
     const status = await waitFor(skyHome.socketFile, ({ runtime }) => runtime.state !== 'starting');
     assert.equal(status.runtime.state, 'ready');
-    assert.equal(status.slack.state, 'not_configured');
     assert.equal((await getConfiguration(skyHome.socketFile)).complete, true);
     const conversationId = daemon.createConversation();
     assert.deepEqual(daemon.getConversation(conversationId)?.links, []);
@@ -48,77 +49,26 @@ test(`a daemon with ${partial ? 'partial' : 'no'} Slack configuration accepts in
     assert.equal(sessions.sessions[0].threadKey, null);
   } finally {
     await daemon.close();
-    await rm(rootDir, { recursive: true, force: true });
-  }
-});
-}
-
-test('Slack authentication retries and socket reconnection preserve an active conversation', async () => {
-  const { createSlackSdk } = await import('./helpers/slack-sdk.mjs');
-  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sky-independent-'));
-  const skyHome = createSkyHome({ rootDir });
-  prepareSkyHome(skyHome);
-  const configuration = createConfiguration(skyHome, { env: {} });
-  configuration.patch(0, { agentBackend: 'claude-agent-sdk', model: 'anthropic/test' });
-  configuration.setSecret('claudeAgentSdk.oauthToken', 'test-oauth');
-  configuration.setSecret('slack.botToken', 'xoxb-private-test');
-  configuration.setSecret('slack.appToken', 'xapp-private-test');
-  let available = false;
-  const slack = createSlackSdk({ authenticate: async () => {
-    if (!available) throw new Error('rejected xoxb-private-test');
-    return { user_id: 'U_SKY' };
-  } });
-  const daemon = await startSkyd({
-    skyHome, configurationEnv: {},
-    backoff: { baseMs: 10, maxMs: 10, jitterRatio: 0 },
-    runtimeDependencies: { createSession: createAgentSdk(), slackSdk: slack.sdk },
-  });
-  try {
-    const retrying = await waitFor(skyHome.socketFile, ({ slack: connection }) => connection.state === 'retrying');
-    assert.equal(retrying.runtime.state, 'ready');
-    assert.ok(retrying.slack.nextRetryAt);
-    const local = daemon.createConversation();
-    assert.equal((await daemon.runTurn(local, 'first')).text, '1:');
-    available = true;
-    await waitFor(skyHome.socketFile, ({ slack: connection }) => connection.state === 'connected');
-    assert.equal((await daemon.runTurn(local, 'second')).text, '2:');
-    available = false;
-    slack.disconnect();
-    assert.equal((await getDaemonStatus(skyHome.socketFile)).runtime.state, 'ready');
-    assert.equal((await getDaemonStatus(skyHome.socketFile)).slack.state, 'retrying');
-    assert.equal((await daemon.runTurn(local, 'third')).text, '3:');
-    available = true;
-    await waitFor(skyHome.socketFile, ({ slack: connection }) => connection.state === 'connected');
-    assert.equal((await daemon.runTurn(local, 'fourth')).text, '4:');
-    const { readFile } = await import('node:fs/promises');
-    const logs = await readFile(skyHome.logFile, 'utf8');
-    assert.doesNotMatch(logs, /xoxb-private-test/);
-    assert.match(logs, /REDACTED/);
-  } finally {
-    await daemon.close();
     assert.equal((await daemon.runTurn('local', 'after close')).kind, 'interrupted');
     await rm(rootDir, { recursive: true, force: true });
   }
 });
 
-test('draining cancels a stalled Slack startup while allowing the active internal turn to finish', { timeout: 3000 }, async () => {
-  const { createSlackSdk } = await import('./helpers/slack-sdk.mjs');
+test('draining refuses new turns while allowing an active internal turn to finish', { timeout: 3000 }, async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sky-drain-independent-'));
   const skyHome = createSkyHome({ rootDir });
   prepareSkyHome(skyHome);
   const configuration = createConfiguration(skyHome, { env: {} });
   configuration.patch(0, { agentBackend: 'claude-agent-sdk', model: 'anthropic/test' });
   configuration.setSecret('claudeAgentSdk.oauthToken', 'test-oauth');
-  configuration.setSecret('slack.botToken', 'xoxb-test');
-  configuration.setSecret('slack.appToken', 'xapp-test');
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   let started;
   const promptStarted = new Promise((resolve) => { started = resolve; });
-  const slack = createSlackSdk({ authenticate: () => new Promise(() => {}) });
   const daemon = await startSkyd({
-    skyHome, configurationEnv: {},
-    runtimeDependencies: { slackSdk: slack.sdk, createSession: createAgentSdk({ beforePrompt: async () => { started(); await gate; } }) },
+    skyHome,
+    configurationEnv: {},
+    runtimeDependencies: { createSession: createAgentSdk({ beforePrompt: async () => { started(); await gate; } }) },
   });
   try {
     await waitFor(skyHome.socketFile, ({ runtime }) => runtime.state === 'ready');

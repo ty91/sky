@@ -16,11 +16,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { inspect } from 'node:util';
+import { resolveSlackImportToken } from '../dist/commands/import-slack-dm.js';
 import { ConfigurationError, createConfiguration } from '../dist/configuration.js';
 import { createSkyHome } from '../dist/sky-home.js';
-
-// Direct configuration-interface tests against real temporary files are intentional: migration,
-// durability, ownership, and secret non-disclosure are load-bearing security invariants.
 
 function digest(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -95,10 +93,6 @@ test('an empty Claude OAuth environment variable does not satisfy a required sec
   try {
     await mkdir(home.workspaceDir, { recursive: true, mode: 0o700 });
     await writeV1(home, { agentBackend: 'claude-agent-sdk' });
-    await writeSecrets(home, {
-      'slack.botToken': 'xoxb-stored-bot',
-      'slack.appToken': 'xapp-stored-app',
-    });
     const configuration = createConfiguration(home, {
       env: { CLAUDE_CODE_OAUTH_TOKEN: '' },
     });
@@ -120,9 +114,10 @@ test('an empty Claude OAuth environment variable does not satisfy a required sec
 
 test('legacy migration validates every credential before changing either document', async () => {
   await withConfiguration(async ({ configuration, home }) => {
-    const invalidBotToken = 'legacy-invalid-bot-secret';
+    const invalidOauthToken = 'legacy\0invalid-oauth';
     const legacy = `${JSON.stringify({
-      slack: { botToken: invalidBotToken, appToken: 'xapp-valid-secret' },
+      claudeAgentSdk: { oauthToken: invalidOauthToken },
+      agentBackend: 'claude-agent-sdk',
       model: 'anthropic/test-model',
       workspace: home.workspaceDir,
     })}\n`;
@@ -133,7 +128,7 @@ test('legacy migration validates every credential before changing either documen
       (error) => {
         assert.ok(error instanceof ConfigurationError);
         assert.equal(error.code, 'settings_invalid');
-        assert.equal(JSON.stringify(error).includes(invalidBotToken), false);
+        assert.equal(JSON.stringify(error).includes(invalidOauthToken), false);
         return true;
       },
     );
@@ -144,10 +139,9 @@ test('legacy migration validates every credential before changing either documen
 
 test('fresh v1 updates are private, revisioned, atomic, and return only public metadata', async () => {
   await withConfiguration(async ({ configuration, home }) => {
-    const botToken = 'xoxb-fresh-secret-1111';
-    const appToken = 'xapp-fresh-secret-2222';
+    const oauthToken = 'sk-ant-oat01-fresh-secret-1111';
     const configured = configuration.patch(0, {
-      agentBackend: 'pi',
+      agentBackend: 'claude-agent-sdk',
       model: 'anthropic/test-model',
       effort: 'high',
       workspace: home.workspaceDir,
@@ -166,21 +160,18 @@ test('fresh v1 updates are private, revisioned, atomic, and return only public m
     assert.equal(settings.schemaVersion, 1);
     assert.equal(settings.revision, 1);
 
-    configuration.setSecret('slack.botToken', botToken);
-    const snapshot = configuration.setSecret('slack.appToken', appToken).public;
+    const snapshot = configuration.setSecret('claudeAgentSdk.oauthToken', oauthToken).public;
     assert.equal(snapshot.complete, true);
-    assert.deepEqual(snapshot.secrets['slack.botToken'], {
+    assert.deepEqual(snapshot.secrets['claudeAgentSdk.oauthToken'], {
       configured: true,
       source: 'stored',
-      updatedAt: snapshot.secrets['slack.botToken'].updatedAt,
-      displayHint: 'xoxb-…1111',
+      updatedAt: snapshot.secrets['claudeAgentSdk.oauthToken'].updatedAt,
+      displayHint: null,
     });
-    assert.equal(JSON.stringify(snapshot).includes(botToken), false);
-    assert.equal(JSON.stringify(snapshot).includes(appToken), false);
+    assert.equal(JSON.stringify(snapshot).includes(oauthToken), false);
 
     const runtime = configuration.resolveRuntime();
-    assert.equal(digest(runtime.settings.slack.botToken), digest(botToken));
-    assert.equal(digest(runtime.settings.slack.appToken), digest(appToken));
+    assert.equal(digest(runtime.settings.claudeAgentSdk.oauthToken), digest(oauthToken));
     assert.equal(permissions(await lstat(home.settingsFile)), 0o600);
     assert.equal(permissions(await lstat(home.secretsFile)), 0o600);
     assert.equal((await readdir(home.rootDir)).some((name) => name.endsWith('.tmp')), false);
@@ -191,8 +182,7 @@ test('fresh v1 updates are private, revisioned, atomic, and return only public m
       (error) =>
         error instanceof ConfigurationError &&
         error.code === 'revision_conflict' &&
-        JSON.stringify(error.details).includes(botToken) === false &&
-        JSON.stringify(error.details).includes(appToken) === false,
+        JSON.stringify(error.details).includes(oauthToken) === false,
     );
     assert.throws(
       () => configuration.patch(1, { workspace: 'relative' }),
@@ -202,18 +192,16 @@ test('fresh v1 updates are private, revisioned, atomic, and return only public m
   });
 });
 
-test('legacy migration moves credentials once and is idempotent on the next startup', async () => {
+test('legacy migration moves credentials once, ignores legacy slack keys, and is idempotent on the next startup', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sky-configuration-'));
   const home = createSkyHome({ rootDir });
-  const botToken = 'xoxb-migration-secret-1111';
-  const appToken = 'xapp-migration-secret-2222';
   const oauthToken = 'migration-oauth-secret';
   try {
     await mkdir(home.workspaceDir, { recursive: true, mode: 0o700 });
     await writeFile(
       home.settingsFile,
       JSON.stringify({
-        slack: { botToken, appToken },
+        slack: { botToken: 'xoxb-legacy-ignored', appToken: 'xapp-legacy-ignored' },
         claudeAgentSdk: { oauthToken },
         agentBackend: 'claude-agent-sdk',
         model: 'anthropic/test-model',
@@ -223,8 +211,7 @@ test('legacy migration moves credentials once and is idempotent on the next star
       { mode: 0o600 },
     );
     const first = createConfiguration(home, { env: {}, now: migrationTime }).resolveRuntime();
-    assert.equal(digest(first.settings.slack.botToken), digest(botToken));
-    assert.equal(digest(first.settings.slack.appToken), digest(appToken));
+    assert.equal('slack' in first.settings, false);
     assert.equal(digest(first.settings.claudeAgentSdk.oauthToken), digest(oauthToken));
 
     const migratedSettings = JSON.parse(await readFile(home.settingsFile, 'utf8'));
@@ -241,11 +228,7 @@ test('legacy migration moves credentials once and is idempotent on the next star
     const secretDocument = JSON.parse(await readFile(home.secretsFile, 'utf8'));
     assert.deepEqual(Object.keys(secretDocument.secrets).toSorted(), [
       'claudeAgentSdk.oauthToken',
-      'slack.appToken',
-      'slack.botToken',
     ]);
-    assert.equal(digest(secretDocument.secrets['slack.botToken'].value), digest(botToken));
-    assert.equal(digest(secretDocument.secrets['slack.appToken'].value), digest(appToken));
     assert.equal(
       digest(secretDocument.secrets['claudeAgentSdk.oauthToken'].value),
       digest(oauthToken),
@@ -264,15 +247,48 @@ test('legacy migration moves credentials once and is idempotent on the next star
   }
 });
 
+test('existing secrets.json with legacy slack tokens is accepted without error and preserved for slack dm import', async () => {
+  await withConfiguration(async ({ configuration, home }) => {
+    const legacyBotToken = 'xoxb-mac-mini-preserved-1234';
+    const legacyAppToken = 'xapp-mac-mini-preserved-5678';
+    const oauthToken = 'sk-ant-oat01-existing';
+    await writeV1(home, { agentBackend: 'claude-agent-sdk' });
+    await writeSecrets(home, {
+      'slack.botToken': legacyBotToken,
+      'slack.appToken': legacyAppToken,
+      'claudeAgentSdk.oauthToken': oauthToken,
+    });
+
+    const secretsBefore = await readFile(home.secretsFile, 'utf8');
+    const inspected = configuration.inspect().public;
+    assert.equal(inspected.complete, true);
+    assert.deepEqual(Object.keys(inspected.secrets), ['claudeAgentSdk.oauthToken']);
+    assert.equal(inspected.secrets['claudeAgentSdk.oauthToken'].configured, true);
+
+    const runtime = configuration.resolveRuntime();
+    assert.equal(runtime.settings.claudeAgentSdk.oauthToken, oauthToken);
+    assert.equal('slack' in runtime.settings, false);
+    assert.equal(await readFile(home.secretsFile, 'utf8'), secretsBefore);
+    assert.equal(resolveSlackImportToken(undefined, {}, home), legacyBotToken);
+
+    configuration.setSecret('claudeAgentSdk.oauthToken', 'sk-ant-oat01-updated');
+    const afterUpdate = JSON.parse(await readFile(home.secretsFile, 'utf8'));
+    assert.equal(afterUpdate.secrets['slack.botToken'].value, legacyBotToken);
+    assert.equal(afterUpdate.secrets['slack.appToken'].value, legacyAppToken);
+    assert.equal(afterUpdate.secrets['claudeAgentSdk.oauthToken'].value, 'sk-ant-oat01-updated');
+    assert.equal(resolveSlackImportToken(undefined, {}, home), legacyBotToken);
+  });
+});
+
 test('migration recovers after the secret-write step and preserves matching stored metadata', async () => {
   await withConfiguration(async ({ home }) => {
-    const botToken = 'xoxb-recovery-secret-1111';
-    const appToken = 'xapp-recovery-secret-2222';
+    const oauthToken = 'recovery-oauth-secret';
     const updatedAt = '2026-08-02T00:00:00.000Z';
     await writeFile(
       home.settingsFile,
       JSON.stringify({
-        slack: { botToken, appToken },
+        agentBackend: 'claude-agent-sdk',
+        claudeAgentSdk: { oauthToken },
         model: 'anthropic/test-model',
         workspace: home.workspaceDir,
       }),
@@ -283,8 +299,7 @@ test('migration recovers after the secret-write step and preserves matching stor
       JSON.stringify({
         schemaVersion: 1,
         secrets: {
-          'slack.botToken': { value: botToken, updatedAt },
-          'slack.appToken': { value: appToken, updatedAt },
+          'claudeAgentSdk.oauthToken': { value: oauthToken, updatedAt },
         },
       }),
       { mode: 0o600 },
@@ -302,21 +317,20 @@ test('migration recovers after the secret-write step and preserves matching stor
 
 test('a legacy secret conflict leaves both documents byte-for-byte unchanged', async () => {
   await withConfiguration(async ({ home }) => {
-    const legacyBotToken = 'xoxb-legacy-secret-1111';
-    const storedBotToken = 'xoxb-stored-secret-9999';
-    const appToken = 'xapp-shared-secret-2222';
+    const legacyOauthToken = 'legacy-oauth-secret-1111';
+    const storedOauthToken = 'stored-oauth-secret-9999';
     await writeFile(
       home.settingsFile,
       JSON.stringify({
-        slack: { botToken: legacyBotToken, appToken },
+        agentBackend: 'claude-agent-sdk',
+        claudeAgentSdk: { oauthToken: legacyOauthToken },
         model: 'anthropic/test-model',
         workspace: home.workspaceDir,
       }),
       { mode: 0o600 },
     );
     await writeSecrets(home, {
-      'slack.botToken': storedBotToken,
-      'slack.appToken': appToken,
+      'claudeAgentSdk.oauthToken': storedOauthToken,
     });
     const settingsBefore = digest(await readFile(home.settingsFile, 'utf8'));
     const secretsBefore = digest(await readFile(home.secretsFile, 'utf8'));
@@ -327,8 +341,8 @@ test('a legacy secret conflict leaves both documents byte-for-byte unchanged', a
         assert.ok(error instanceof ConfigurationError);
         assert.equal(error.code, 'migration_conflict');
         const serialized = JSON.stringify(error);
-        assert.equal(serialized.includes(legacyBotToken), false);
-        assert.equal(serialized.includes(storedBotToken), false);
+        assert.equal(serialized.includes(legacyOauthToken), false);
+        assert.equal(serialized.includes(storedOauthToken), false);
         return true;
       },
     );
@@ -346,8 +360,6 @@ test('the environment OAuth token wins without making stored deletion look effec
     await mkdir(home.workspaceDir, { recursive: true, mode: 0o700 });
     await writeV1(home, { agentBackend: 'claude-agent-sdk' });
     await writeSecrets(home, {
-      'slack.botToken': 'xoxb-environment-bot',
-      'slack.appToken': 'xapp-environment-app',
       'claudeAgentSdk.oauthToken': storedOauth,
     });
     const configuration = createConfiguration(home, {
@@ -394,7 +406,7 @@ test('secure-file writes refuse symlink and foreign-owned targets without changi
     const configuration = createConfiguration(home, { env: {} });
 
     assert.throws(
-      () => configuration.setSecret('slack.botToken', 'xoxb-symlink-secret'),
+      () => configuration.setSecret('claudeAgentSdk.oauthToken', 'symlink-secret'),
       (error) => error instanceof ConfigurationError && error.code === 'secrets_unsafe',
     );
     assert.equal(digest(await readFile(target, 'utf8')), digest(targetContents));
@@ -407,7 +419,7 @@ test('secure-file writes refuse symlink and foreign-owned targets without changi
     process.getuid = () => getuid() + 1;
     try {
       assert.throws(
-        () => configuration.setSecret('slack.botToken', 'xoxb-foreign-secret'),
+        () => configuration.setSecret('claudeAgentSdk.oauthToken', 'foreign-secret'),
         (error) => error instanceof ConfigurationError && error.code === 'secrets_unsafe',
       );
       assert.equal(permissions(await lstat(home.secretsFile)), 0o640);

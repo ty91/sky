@@ -18,7 +18,6 @@ import { getServiceStatus, type ServiceStatus } from './service/launch-agent.js'
 import type { SkyHome } from './sky-home.js';
 import type { DaemonStatus } from './skyd/types.js';
 import { inspectPiBackend } from './connections.js';
-import { slackManifestRemediation } from './slack/manifest.js';
 import { PRODUCT_VERSION } from './product-version.js';
 import { RUNTIME_KIND } from './runtime-identity.js';
 
@@ -328,13 +327,6 @@ async function credentialChecks(
   if (!configuration.public) {
     return [
       check(
-        'configuration.slack_credentials',
-        'fail',
-        'Slack credential state is unavailable.',
-        null,
-        'Repair settings first.',
-      ),
-      check(
         'configuration.backend',
         'fail',
         'Agent backend configuration is unavailable.',
@@ -344,23 +336,6 @@ async function credentialChecks(
     ];
   }
   const settings = configuration.public.settings;
-  const slackConfigured =
-    configuration.public.secrets['slack.botToken'].configured &&
-    configuration.public.secrets['slack.appToken'].configured;
-  const slackAbsent = !configuration.public.secrets['slack.botToken'].configured &&
-    !configuration.public.secrets['slack.appToken'].configured;
-  const slack = check(
-    'configuration.slack_credentials',
-    slackConfigured || slackAbsent ? 'pass' : 'warn',
-    slackConfigured
-      ? 'Slack bot and app credentials are configured.'
-      : slackAbsent ? 'Optional Slack connection is not configured.' : 'Slack connection configuration is incomplete.',
-    null,
-    slackConfigured || slackAbsent
-      ? null
-      : 'Create the Slack app with `sky slack manifest`, install it to the workspace, then run `sky init` to store the bot and app tokens.',
-  );
-
   const model = settings.model ?? '';
   const slash = model.indexOf('/');
   const modelShapeValid = slash > 0 && slash < model.length - 1;
@@ -369,7 +344,6 @@ async function credentialChecks(
     const source = configuration.public.secrets['claudeAgentSdk.oauthToken'].source;
     const valid = modelValid && source !== null;
     return [
-      slack,
       check(
         'configuration.backend',
         valid ? 'pass' : 'fail',
@@ -383,7 +357,6 @@ async function credentialChecks(
   }
   if (!modelShapeValid) {
     return [
-      slack,
       check(
         'configuration.backend',
         'fail',
@@ -400,7 +373,6 @@ async function credentialChecks(
       inspection.credentialConfigured &&
       inspection.effortCompatible;
     return [
-      slack,
       check(
         'configuration.backend',
         valid ? 'pass' : 'fail',
@@ -419,7 +391,6 @@ async function credentialChecks(
     ];
   } catch {
     return [
-      slack,
       check(
         'configuration.backend',
         'fail',
@@ -591,7 +562,7 @@ function inspectWorkspace(workspace: string | undefined, home: SkyHome): Diagnos
         try {
           isSymlink = lstatSync(promptPath).isSymbolicLink();
         } catch {
-          // The prompt entry itself is absent.
+          isSymlink = false;
         }
         checks.push(
           isSymlink
@@ -662,7 +633,7 @@ function executableOnPath(name: string): boolean {
       accessSync(path.resolve(directory, name), constants.X_OK);
       return true;
     } catch {
-      // Keep searching.
+      continue;
     }
   }
   return false;
@@ -795,13 +766,6 @@ function runtimeChecks(daemon: DaemonStatus | undefined): DiagnosticCheck[] {
         'Start Sky, then run `sky doctor` again.',
       ),
       check(
-        'runtime.slack',
-        'warn',
-        'Slack connection state is not available.',
-        'No network probe was attempted.',
-        'Start Sky to inspect the state already observed by the daemon.',
-      ),
-      check(
         'runtime.errors',
         'warn',
         'Recent daemon error codes are not available.',
@@ -817,14 +781,7 @@ function runtimeChecks(daemon: DaemonStatus | undefined): DiagnosticCheck[] {
       : daemon.runtime.state === 'starting' || daemon.runtime.state === 'draining'
         ? 'warn'
         : 'fail';
-  const slackStatus: DiagnosticStatus =
-    daemon.slack.state === 'connected' || daemon.slack.state === 'not_configured'
-      ? 'pass'
-      : 'warn';
   return [
-    // Version drift lives in installation.drift, not here: these checks run
-    // inside the daemon, so comparing PRODUCT_VERSION against daemon.productVersion
-    // would only ever compare the daemon against itself.
     check(
       'runtime.control',
       'pass',
@@ -836,15 +793,6 @@ function runtimeChecks(daemon: DaemonStatus | undefined): DiagnosticCheck[] {
       `Daemon runtime state is ${daemon.runtime.state}.`,
       `Supervision mode is ${daemon.supervision.mode}.`,
       runtimeStatus === 'pass' ? null : 'Review failed checks and restart Sky after repairs.',
-    ),
-    check(
-      'runtime.slack',
-      slackStatus,
-      `Daemon-observed Slack connection state is ${daemon.slack.state}.`,
-      'No new Slack network request was made.',
-      slackStatus === 'pass'
-        ? null
-        : `Review Slack credentials and recent stable error codes. Doctor does not probe scopes; if the app is missing a scope or event, ${slackManifestRemediation()}`,
     ),
     check(
       'runtime.errors',
@@ -998,11 +946,6 @@ export async function runDiagnostics(
   };
 }
 
-// Only the CLI can see both sides of this. `sky doctor` asks the daemon to run
-// diagnostics, so every check above compares the daemon against itself. An
-// upgrade replaces the installed files without touching the running daemon, and
-// the old files are deleted, so the stale daemon keeps serving admin assets from
-// a directory that no longer exists.
 export function withDaemonVersionDrift(
   report: DiagnosticsReport,
   daemonVersion: string,
@@ -1017,8 +960,6 @@ export function withDaemonVersionDrift(
     drifted ? 'The daemon still runs code from the replaced installation.' : null,
     drifted ? 'Run `sky restart` to put the daemon on the installed version.' : null,
   );
-  // Keep it beside the other installation checks rather than after the
-  // filesystem and workspace ones.
   let position = report.checks.length;
   for (let index = report.checks.length - 1; index >= 0; index -= 1) {
     const candidate = report.checks[index];

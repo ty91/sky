@@ -22,11 +22,7 @@ export function createMaintenanceOperationRunner(
 ): OperationRunner {
   return async (request, context) => {
     const settings = configuration.resolveRuntime().settings;
-    logger.protect([
-      settings.slack.botToken,
-      settings.slack.appToken,
-      settings.claudeAgentSdk?.oauthToken ?? '',
-    ]);
+    logger.protect([settings.claudeAgentSdk?.oauthToken ?? '']);
     const createSession =
       options.createSession ??
       resolveAgentSessionFactory(settings.agentBackend, {

@@ -2,7 +2,7 @@
   "type": "module",
   "name": "@ty91/sky",
   "private": true,
-  "description": "Slack chatbot with per-thread Pi AgentSession conversations",
+  "description": "Standalone personal AI host and daemon",
   "scripts": {
     "dev": "tsx src/bot.ts",
     "clean": "node --eval \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
@@ -23,7 +23,6 @@
     "@anthropic-ai/sdk": "0.110.0",
     "@earendil-works/pi-coding-agent": "0.80.10",
     "@modelcontextprotocol/sdk": "1.29.0",
-    "@slack/bolt": "4.7.3",
     "commander": "14.0.3",
     "cron-parser": "5.7.0",
     "undici": "7.24.5",
@@ -37,10 +36,5 @@
     "@types/node": "^25.5.0",
     "@types/ws": "^8.18.2",
     "tsx": "^4.20.6"
-  },
-  "exports": {
-    "./admin-types": {
-      "types": "./src/admin-types.ts"
-    }
   }
 }

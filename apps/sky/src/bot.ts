@@ -21,16 +21,14 @@ import {
 import { openConversationStore } from './conversation/store.js';
 import type { RuntimeController } from './runtime/controller.js';
 import { createRuntimeAdmin, type RuntimeAdmin } from './runtime/admin.js';
-import { createSlackScheduledDispatcher } from './slack/scheduled.js';
 import {
   createScheduledJobScheduler,
   type ScheduledJobScheduler,
   type ScheduledJobSchedulerOptions,
 } from './scheduler/loop.js';
+import { createNativeScheduledDispatcher } from './scheduler/native-dispatcher.js';
 import { openScheduledJobStore } from './scheduler/store.js';
 import type { ScheduledJobStore } from './scheduler/types.js';
-import { startSlackApp, stopSlackApp, type SlackSdk } from './slack/app.js';
-import { createSlackAgentConfig } from './slack/agent.js';
 import type { AgentSessionFactory } from './agents/backend/types.js';
 import type {
   ConversationRecord,
@@ -38,9 +36,6 @@ import type {
   ConversationTurnResult,
   CreateConversationOptions,
 } from './conversation/types.js';
-import type { DaemonStatus } from './skyd/types.js';
-import { computeBackoffMs, sleep, type BackoffOptions } from './runtime/retry.js';
-import { createSlackFileUploaderProvider } from './slack/files.js';
 import type { Settings } from './settings.js';
 import { createSkyHome, type SkyHome } from './sky-home.js';
 import type { ClaudeQueryDiagnostics } from './agents/backend/claude-observability.js';
@@ -59,12 +54,7 @@ export type BotRuntimeOptions = {
   claudeDiagnostics?: ClaudeQueryDiagnostics;
   createSession?: AgentSessionFactory;
   eventBus?: HostEventBus;
-  slackSdk?: SlackSdk;
-  backoff?: BackoffOptions;
-  random?: () => number;
   scheduler?: Pick<ScheduledJobSchedulerOptions, 'now' | 'setInterval' | 'clearInterval'>;
-  onSlackStatus?: (status: DaemonStatus['slack']) => void;
-  onSlackError?: (error: unknown) => void;
 };
 
 function safeRead(filePath: string): string {
@@ -119,7 +109,6 @@ export async function startBotRuntime(
   });
 
   const scheduledJobStore = sharedScheduledJobStore ?? openScheduledJobStore(skyHome);
-  let slackApp: Awaited<ReturnType<typeof startSlackApp>> | undefined;
   let scheduledJobScheduler: ScheduledJobScheduler | undefined;
 
   const agentOptions = {
@@ -129,11 +118,6 @@ export async function startBotRuntime(
     effort: settings.effort,
   };
   const mainAgent = createMainAgentConfig(agentOptions);
-  const slackAgent = createSlackAgentConfig({
-    ...agentOptions,
-    slackFileUploaderProvider: createSlackFileUploaderProvider(() => slackApp),
-    scheduledJobStore,
-  });
 
   const conversationStore = openConversationStore(skyHome);
 
@@ -180,74 +164,19 @@ export async function startBotRuntime(
     },
   });
 
-  const slackAbort = new AbortController();
-  const signal = AbortSignal.any([slackAbort.signal, runtimeController.drainingSignal]);
-  let slackStatus: DaemonStatus['slack'] = { state: 'not_configured', attempts: 0, nextRetryAt: null };
-  const publishSlack = (patch: Partial<DaemonStatus['slack']>) => {
-    scheduledJobScheduler?.refreshAvailability();
-    slackStatus = { ...slackStatus, ...patch };
-    runtimeOptions.onSlackStatus?.(slackStatus);
-  };
-  const dispatcher = createSlackScheduledDispatcher({
-    conversationManager,
-    mainAgent: (job) => createSlackAgentConfig({
-      ...agentOptions,
-      scheduledJobStore,
-      target: { channelId: job.targetChannel },
-    }),
-    isAvailable: () => slackStatus.state === 'connected' && slackApp !== undefined,
-    postMessage: (message) => slackApp!.client.chat.postMessage(message),
+  const dispatcher = createNativeScheduledDispatcher({
+    conversationService,
+    scheduledJobStore,
+    agent: mainAgent,
   });
   scheduledJobScheduler = createScheduledJobScheduler({
-    store: scheduledJobStore, dispatcher, runtimeController, ...runtimeOptions.scheduler,
+    store: scheduledJobStore,
+    dispatcher,
+    runtimeController,
+    ...runtimeOptions.scheduler,
   });
   await scheduledJobScheduler.start();
-  const slackTask = (async () => {
-    if (!settings.slack.botToken || !settings.slack.appToken) {
-      publishSlack({ state: 'not_configured' });
-      return;
-    }
-    while (!signal.aborted) {
-      publishSlack({ state: slackStatus.attempts ? 'retrying' : 'connecting', nextRetryAt: null });
-      let disconnected!: () => void;
-      const connectionEnded = new Promise<void>((resolve) => { disconnected = resolve; });
-      signal.addEventListener('abort', disconnected, { once: true });
-      try {
-        slackApp = await startSlackApp({
-          botToken: settings.slack.botToken,
-          appToken: settings.slack.appToken,
-          conversationManager,
-          mainAgent: slackAgent,
-          runtimeController,
-          skyHome,
-          sdk: runtimeOptions.slackSdk,
-          signal,
-          onConnectionState: (state) => {
-            publishSlack({ state, nextRetryAt: null });
-            if (state === 'retrying') disconnected();
-          },
-        });
-        if (!signal.aborted) await connectionEnded;
-        if (signal.aborted) return;
-        throw new Error('Slack connection was closed.');
-      } catch (error) {
-        if (signal.aborted) return;
-        if (slackApp) await stopSlackApp(slackApp);
-        slackApp = undefined;
-        const attempts = slackStatus.attempts + 1;
-        const delay = computeBackoffMs(attempts, runtimeOptions.backoff, runtimeOptions.random);
-        publishSlack({ state: 'retrying', attempts, nextRetryAt: new Date(Date.now() + delay).toISOString() });
-        runtimeOptions.onSlackError?.(error);
-        try { await sleep(delay, signal); } catch { return; }
-      } finally {
-        signal.removeEventListener('abort', disconnected);
-      }
-    }
-  })();
-  void slackTask.catch((error) => {
-    runtimeOptions.onSlackError?.(error);
-    publishSlack({ state: 'stopped', nextRetryAt: null });
-  });
+
   let closePromise: Promise<void> | undefined;
   return {
     admin: createRuntimeAdmin(conversationManager, scheduledJobStore),
@@ -270,12 +199,9 @@ export async function startBotRuntime(
     },
     close() {
       closePromise ??= (async () => {
-        slackAbort.abort();
-        await slackTask.catch(() => undefined);
         const schedulerStopped = scheduledJobScheduler?.stop();
         await conversationManager.closeAll();
         await schedulerStopped;
-        if (slackApp) await stopSlackApp(slackApp);
         conversationStore.close();
         if (!sharedScheduledJobStore) scheduledJobStore.close();
       })();

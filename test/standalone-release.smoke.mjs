@@ -64,7 +64,7 @@ async function waitForDaemon(sky, child, env, cwd, stderr, timeoutMs = 15_000) {
     try {
       const document = JSON.parse(status.stdout);
       const daemon = document.status?.control?.status;
-      if (daemon?.admin?.state === 'listening') return daemon;
+      if (daemon?.host?.state === 'listening') return daemon;
     } catch {
       lastOutput = `${status.stdout}\n${status.stderr}`;
     }
@@ -187,7 +187,7 @@ test('standalone artifact works outside the checkout without Node.js or Bun', { 
     assert.equal(implicit.status, 1);
     assert.match(implicit.stderr, /skyd must be run explicitly with --foreground/);
 
-    child = spawn(isolatedSkyd, ['--foreground', '--admin-port', '0'], {
+    child = spawn(isolatedSkyd, ['--foreground', '--host-port', '0'], {
       ...options,
       stdio: ['ignore', 'ignore', 'pipe'],
     });
@@ -205,7 +205,7 @@ test('standalone artifact works outside the checkout without Node.js or Bun', { 
     assert.equal(daemon.supervision.mode, 'foreground');
     assert.equal(daemon.runtime.kind, 'standalone');
     assert.equal(daemon.runtime.state, 'needs_configuration');
-    assert.ok(daemon.admin.port > 0);
+    assert.ok(daemon.host.port > 0);
 
     const doctor = run(isolatedSky, ['doctor', '--json'], options);
     assert.equal(doctor.status, 1, doctor.stderr || doctor.stdout);
@@ -218,26 +218,13 @@ test('standalone artifact works outside the checkout without Node.js or Bun', { 
     assert.equal(report.checks.some(({ id }) => id === 'installation.node'), false);
     assert.equal(report.checks.some(({ id }) => id === 'installation.wrapper'), false);
 
-    const origin = `http://127.0.0.1:${daemon.admin.port}`;
-    const shell = await fetch(origin);
-    const html = await shell.text();
-    assert.equal(shell.status, 200, html);
-    assert.match(html, /Sky Admin/);
-
-    const scriptPath = html.match(/<script[^>]+src="(\/assets\/[^"]+\.js)"/)?.[1];
-    const stylePath = html.match(/<link[^>]+href="(\/assets\/[^"]+\.css)"/)?.[1];
-    assert.ok(scriptPath, html);
-    assert.ok(stylePath, html);
-
-    const script = await fetch(`${origin}${scriptPath}`);
-    assert.equal(script.status, 200);
-    assert.match(script.headers.get('content-type') ?? '', /^text\/javascript/);
-    assert.equal(script.headers.get('cache-control'), 'public, max-age=31536000, immutable');
-
-    const style = await fetch(`${origin}${stylePath}`);
-    assert.equal(style.status, 200);
-    assert.match(style.headers.get('content-type') ?? '', /^text\/css/);
-    assert.equal(style.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    const origin = `http://127.0.0.1:${daemon.host.port}`;
+    const identityResponse = await fetch(`${origin}/v1/identity`);
+    assert.equal(identityResponse.status, 200);
+    const identity = await identityResponse.json();
+    assert.equal(identity.protocolVersion, 1);
+    assert.equal(identity.productVersion, manifest.version);
+    assert.equal(identity.port, daemon.host.port);
 
     assert.equal(await exists(skyHome), true);
     assert.equal(await exists(path.join(homeDirectory, '.sky')), false);
