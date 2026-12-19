@@ -28,6 +28,7 @@
     "test:standalone:install": "node --test test/standalone-install.smoke.mjs",
     "test:standalone:update": "node --test test/standalone-update.smoke.mjs",
     "build:ffi": "node scripts/build-apple-ffi.mjs",
+    "build:ios": "node scripts/build-ios.mjs",
     "build:macos": "node scripts/build-macos.mjs",
     "test:macos": "node --test test/macos-bundle.smoke.mjs",
     "check:rust": "cargo fmt --all -- --check && cargo test --workspace --locked && cargo clippy --workspace --all-targets --locked -- -D warnings",

@@ -1,0 +1,255 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+		A10000040000000000000001 /* SkyiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000002 /* SkyiOSApp.swift */; };
+		A10000040000000000000002 /* SkyKit in Frameworks */ = {isa = PBXBuildFile; productRef = A100000A0000000000000001 /* SkyKit */; };
+		A10000040000000000000003 /* SkyCoreFFI in Frameworks */ = {isa = PBXBuildFile; productRef = A100000A0000000000000002 /* SkyCoreFFI */; };
+
+		A10000030000000000000001 /* Sky.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sky.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000030000000000000002 /* SkyiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyiOSApp.swift; sourceTree = "<group>"; };
+		A10000030000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+
+		A10000060000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000002 /* SkyKit in Frameworks */,
+				A10000040000000000000003 /* SkyCoreFFI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A10000020000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A10000020000000000000002 /* Sources */,
+				A10000030000000000000003 /* Info.plist */,
+				A10000020000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000020000000000000002 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000002 /* SkyiOSApp.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000001 /* Sky.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		A10000050000000000000001 /* Sky */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000070000000000000002 /* Build configuration list for PBXNativeTarget "Sky" */;
+			buildPhases = (
+				A10000060000000000000001 /* Sources */,
+				A10000060000000000000002 /* Frameworks */,
+				A10000060000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Sky;
+			packageProductDependencies = (
+				A100000A0000000000000001 /* SkyKit */,
+				A100000A0000000000000002 /* SkyCoreFFI */,
+			);
+			productName = Sky;
+			productReference = A10000030000000000000001 /* Sky.app */;
+			productType = "com.apple.product-type.application";
+		};
+
+		A10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A10000070000000000000001 /* Build configuration list for PBXProject "Sky" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A10000020000000000000001;
+			packageReferences = (
+				A10000090000000000000001 /* XCLocalSwiftPackageReference "../../apple/SkyKit" */,
+				A10000090000000000000002 /* XCLocalSwiftPackageReference "../../apple/SkyCoreFFI" */,
+			);
+			productRefGroup = A10000020000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000050000000000000001 /* Sky */,
+			);
+		};
+
+		A10000060000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A10000060000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000040000000000000001 /* SkyiOSApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A10000080000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A10000080000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A10000080000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jakdo.sky.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000080000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jakdo.sky.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+
+		A10000070000000000000001 /* Build configuration list for PBXProject "Sky" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000080000000000000001 /* Debug */,
+				A10000080000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000070000000000000002 /* Build configuration list for PBXNativeTarget "Sky" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000080000000000000003 /* Debug */,
+				A10000080000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		A10000090000000000000001 /* XCLocalSwiftPackageReference "../../apple/SkyKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../apple/SkyKit;
+		};
+		A10000090000000000000002 /* XCLocalSwiftPackageReference "../../apple/SkyCoreFFI" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../apple/SkyCoreFFI;
+		};
+
+		A100000A0000000000000001 /* SkyKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000090000000000000001 /* XCLocalSwiftPackageReference "../../apple/SkyKit" */;
+			productName = SkyKit;
+		};
+		A100000A0000000000000002 /* SkyCoreFFI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000090000000000000002 /* XCLocalSwiftPackageReference "../../apple/SkyCoreFFI" */;
+			productName = SkyCoreFFI;
+		};
+	};
+	rootObject = A10000010000000000000001 /* Project object */;
+}

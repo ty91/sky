@@ -10,3 +10,6 @@ apple/SkyHostMacOSFFI/Artifacts/
 apple/SkyHostMacOSFFI/Sources/SkyHostMacOSFFI/sky_host_macos.swift
 apple/**/.build/
 apps/**/.build/
+**/xcuserdata/
+**/*.xcworkspace/xcuserdata/
+**/*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
