@@ -9,8 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const native = path.join(root, 'apps/desktop/src-tauri');
-const bundle = path.join(native, 'target/aarch64-apple-darwin/release/bundle/macos/Sky.app');
+const bundle = process.env.SKY_MACOS_APP ?? path.join(root, 'dist/macos/Sky.app');
 
 test('SMAppService retains a host across app exits and preserves data through stop and unregister', { timeout: 240_000 }, async () => {
   assert.equal(process.platform, 'darwin');
@@ -25,7 +24,7 @@ test('SMAppService retains a host across app exits and preserves data through st
   const run = (executable, args, options = {}) => execFileSync(executable, args, {
     encoding: 'utf8', timeout: 180_000, ...options,
   });
-  const executable = path.join(installed, 'Contents/MacOS/sky-desktop');
+  const executable = path.join(installed, 'Contents/MacOS/Sky');
   const act = (action, expectedError) => {
     const output = run(executable, ['--ignored', '--exact', 'service::tests::isolated_service_action', '--nocapture'], {
       env: { ...process.env, SKY_DESKTOP_SMOKE_HOME: skyHome, SKY_DESKTOP_SMOKE_ACTION: action, ...(expectedError ? { SKY_DESKTOP_SMOKE_EXPECT_ERROR: expectedError } : {}) },
@@ -39,7 +38,7 @@ test('SMAppService retains a host across app exits and preserves data through st
     return result.Ok;
   };
   try {
-    const artifacts = run('cargo', ['test', '--locked', '--no-run', '--message-format=json', '--manifest-path', path.join(native, 'Cargo.toml')])
+    const artifacts = run('cargo', ['test', '--locked', '--no-run', '-p', 'sky-host-macos', '--message-format=json'], { cwd: root })
       .split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const testExecutable = artifacts.find((artifact) => artifact.reason === 'compiler-artifact' && artifact.profile.test && artifact.executable)?.executable;
     assert.ok(testExecutable);

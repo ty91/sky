@@ -27,10 +27,11 @@
     "dev:admin": "pnpm --filter @ty91/sky-admin dev",
     "test:standalone:install": "node --test test/standalone-install.smoke.mjs",
     "test:standalone:update": "node --test test/standalone-update.smoke.mjs",
-    "dev:desktop": "pnpm --filter @ty91/sky-desktop tauri dev",
-    "build:desktop": "pnpm --filter @ty91/sky-desktop tauri build --target aarch64-apple-darwin --bundles app -- --locked",
-    "test:desktop": "node --test test/desktop-bundle.smoke.mjs",
-    "check:desktop": "pnpm --filter @ty91/sky-desktop exec cargo fmt --manifest-path src-tauri/Cargo.toml --check && pnpm --filter @ty91/sky-desktop exec cargo test --locked --manifest-path src-tauri/Cargo.toml && pnpm --filter @ty91/sky-desktop exec cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings"
+    "build:ffi": "node scripts/build-apple-ffi.mjs",
+    "build:macos": "node scripts/build-macos.mjs",
+    "test:macos": "node --test test/macos-bundle.smoke.mjs",
+    "check:rust": "cargo fmt --all -- --check && cargo test --workspace --locked && cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "check:apple": "swift test --package-path apple/SkyKit && swift test --package-path apple/SkyHostMacOSFFI"
   },
   "engines": {
     "node": ">=24.16.0 <25"

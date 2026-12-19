@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const native = path.join(root, 'apps/desktop/src-tauri');
+const resources = path.join(root, 'apps/macos/Resources');
 const identity = 'Developer ID Application: Studio Jakdo (RY355N72WN)';
 const team = 'RY355N72WN';
 const keychain = process.env.SKY_SIGNING_KEYCHAIN ?? path.join(os.homedir(), 'Library/Keychains/sky-signing.keychain-db');
@@ -15,10 +15,10 @@ const profile = process.env.SKY_NOTARY_PROFILE ?? 'sky-notary';
 const expectedCode = [
   'Contents/Frameworks/clipboard.darwin-arm64.node',
   'Contents/Helpers/claude',
-  'Contents/MacOS/sky-desktop',
+  'Contents/MacOS/Sky',
   'Contents/MacOS/skyd',
 ];
-const defaultApp = path.join(native, 'target/aarch64-apple-darwin/release/bundle/macos/Sky.app');
+const defaultApp = path.join(root, 'dist/macos/Sky.app');
 
 function run(command, args, options = {}) {
   return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -28,7 +28,7 @@ export async function inventoryCode(directory, prefix = '') {
   const result = [];
   for (const entry of await readdir(path.join(directory, prefix), { withFileTypes: true })) {
     const relative = path.posix.join(prefix, entry.name);
-    assert.ok(!entry.isSymbolicLink(), `Unexpected symlink in desktop bundle: ${relative}`);
+    assert.ok(!entry.isSymbolicLink(), `Unexpected symlink in macOS bundle: ${relative}`);
     if (entry.isDirectory()) result.push(...await inventoryCode(directory, relative));
     else if (entry.isFile()) {
       const file = await open(path.join(directory, relative), 'r');
@@ -43,7 +43,7 @@ export async function inventoryCode(directory, prefix = '') {
 }
 
 export function assertCodeInventory(files) {
-  assert.deepEqual(files, expectedCode, 'Unexpected executable code: update the desktop signing policy before distributing');
+  assert.deepEqual(files, expectedCode, 'Unexpected executable code: update the macOS signing policy before distributing');
 }
 
 export function assertSignatureDetails(details) {
@@ -86,7 +86,7 @@ async function signApp(app) {
   const plist = JSON.parse(run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(app, 'Contents/Info.plist')]));
   assert.match(plist.CFBundleIdentifier, /^com\.jakdo\.sky(?:\.test-[a-z0-9-]+)?$/);
   sign(path.join(app, 'Contents/Frameworks/clipboard.darwin-arm64.node'), 'com.jakdo.sky.clipboard');
-  sign(path.join(app, 'Contents/MacOS/skyd'), 'com.jakdo.sky.skyd', path.join(native, 'entitlements-host.plist'));
+  sign(path.join(app, 'Contents/MacOS/skyd'), 'com.jakdo.sky.skyd', path.join(resources, 'entitlements-host.plist'));
   sign(app, plist.CFBundleIdentifier);
   await verifySignatures(app);
   console.log(`Signed and verified ${app}`);
@@ -115,7 +115,7 @@ async function notarize(app, output, submissionId) {
     await writeFile(path.join(output, 'submission.json'), `${JSON.stringify(submission, null, 2)}\n`);
     console.log(`Notarization submitted: ${id}`);
   }
-  console.log(`Waiting for notarization ${id}; resume with: node scripts/release-desktop.mjs notarize <app> <output> ${id}`);
+  console.log(`Waiting for notarization ${id}; resume with: node scripts/release-macos.mjs notarize <app> <output> ${id}`);
   let waitError;
   try { notary('wait', [id, '--timeout', '30m']); } catch (error) { waitError = error; }
   const result = JSON.parse(notary('info', [id]));
@@ -153,13 +153,13 @@ async function main() {
     return notarize(app, path.resolve(outputArgument), submissionId);
   }
   assert.equal(action, 'release', 'Usage: release | sign <app> | notarize <app> <output> [submission-id] | verify <app>');
-  run('pnpm', ['--filter', '@ty91/sky-desktop', 'tauri', 'build', '--target', 'aarch64-apple-darwin', '--bundles', 'app', '--config', path.join(native, 'tauri.release.conf.json'), '--', '--locked'], { cwd: root, stdio: 'inherit' });
-  const output = path.join(root, 'dist/desktop-release', new Date().toISOString().replaceAll(':', '-'));
+  run('node', [path.join(root, 'scripts/build-macos.mjs'), '--no-sign'], { cwd: root, stdio: 'inherit' });
+  const output = path.join(root, 'dist/macos-release', new Date().toISOString().replaceAll(':', '-'));
   await mkdir(output, { recursive: true });
   const stagedApp = path.join(output, 'Sky.app');
   run('/usr/bin/ditto', [defaultApp, stagedApp]);
   await signApp(stagedApp);
-  run('node', ['--test', '--test-force-exit', path.join(root, 'test/desktop-bundle.smoke.mjs')], { cwd: root, stdio: 'inherit', env: { ...process.env, SKY_DESKTOP_APP: stagedApp } });
+  run('node', ['--test', '--test-force-exit', path.join(root, 'test/macos-bundle.smoke.mjs')], { cwd: root, stdio: 'inherit', env: { ...process.env, SKY_MACOS_APP: stagedApp } });
   await notarize(stagedApp, output);
 }
 

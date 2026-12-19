@@ -805,7 +805,7 @@ mod tests {
     use crate::control::{ProcessStatus, RuntimeStatus};
 
     #[test]
-    #[ignore = "requires an isolated signed app bundle; run test/desktop-service.smoke.mjs"]
+    #[ignore = "requires an isolated signed app bundle; run test/macos-service.smoke.mjs"]
     fn isolated_service_action() {
         let service = HostService::new().unwrap();
         let expected = PathBuf::from(std::env::var("SKY_DESKTOP_SMOKE_HOME").unwrap());

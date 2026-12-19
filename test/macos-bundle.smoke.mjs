@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const bundle = process.env.SKY_DESKTOP_APP ?? path.join(root, 'apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Sky.app');
+const bundle = process.env.SKY_MACOS_APP ?? path.join(root, 'dist/macos/Sky.app');
 
 function status(socketPath) {
   return new Promise((resolve, reject) => {
@@ -82,7 +82,7 @@ test('relocated Sky.app runs its host and embedded admin without Node.js or Bun'
     const info = JSON.parse(await readFile(path.join(contents, 'Resources/build-info.json'), 'utf8'));
     const plist = JSON.parse(run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(contents, 'Info.plist')]));
     assert.equal(plist.CFBundleIdentifier, 'com.jakdo.sky');
-    assert.equal(plist.CFBundleExecutable, 'sky-desktop');
+    assert.equal(plist.CFBundleExecutable, 'Sky');
     assert.equal(plist.CFBundleShortVersionString, manifest.version);
     assert.equal(plist.LSMinimumSystemVersion, '13.0');
     assert.equal(info.version, manifest.version);
@@ -94,7 +94,7 @@ test('relocated Sky.app runs its host and embedded admin without Node.js or Bun'
     run('/usr/bin/plutil', ['-replace', 'Label', '-string', `${bundleId}.skyd`, agent]);
     run('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify([bundleId]), agent]);
     run('/usr/bin/codesign', ['--force', '--sign', '-', installed]);
-    for (const name of ['sky-desktop', 'skyd']) {
+    for (const name of ['Sky', 'skyd']) {
       assert.equal(run('/usr/bin/lipo', ['-archs', path.join(bin, name)]), 'arm64');
       assert.match(run('/usr/bin/otool', ['-l', path.join(bin, name)]), /\bminos 13\.0\b/);
     }

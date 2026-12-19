@@ -3,12 +3,12 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assertCodeInventory, assertSignatureDetails, inventoryCode, requireAccepted } from '../scripts/release-desktop.mjs';
+import { assertCodeInventory, assertSignatureDetails, inventoryCode, requireAccepted } from '../scripts/release-macos.mjs';
 
 test('signing inventory rejects omitted, unexpected and symlinked executable code', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sky-signing-'));
   try {
-    const files = ['Contents/Frameworks/clipboard.darwin-arm64.node', 'Contents/Helpers/claude', 'Contents/MacOS/sky-desktop', 'Contents/MacOS/skyd'];
+    const files = ['Contents/Frameworks/clipboard.darwin-arm64.node', 'Contents/Helpers/claude', 'Contents/MacOS/Sky', 'Contents/MacOS/skyd'];
     for (const file of files) {
       await mkdir(path.dirname(path.join(root, file)), { recursive: true });
       await writeFile(path.join(root, file), Buffer.from('cffaedfe00000000', 'hex'));
