@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import SkyHostMacOSFFI
+import SkyKit
 
 @MainActor
 final class HostServiceModel: ObservableObject {
@@ -9,12 +9,47 @@ final class HostServiceModel: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var buildInfo: HostBuildInfo?
     @Published private(set) var buildInfoError: String?
+    @Published private(set) var pairingGrant: PairingCodeGrant?
+    @Published private(set) var isCreatingPairingCode = false
 
     private var pollingTask: Task<Void, Never>?
+    private var isMonitoring = false
+    private var hasLoadedBuildInfo = false
 
-    init() {
-        loadBuildInfo()
+    var hostEndpoints: [String] {
+        guard let host = snapshot?.daemon?.host else {
+            return []
+        }
+        var endpoints: [String] = []
+        if let dns = host.magicDnsName, !dns.isEmpty {
+            endpoints.append("http://\(dns):\(host.port)")
+        }
+        for ip in host.tailscaleIps where !ip.isEmpty {
+            let formatted = ip.contains(":") ? "http://[\(ip)]:\(host.port)" : "http://\(ip):\(host.port)"
+            if !endpoints.contains(formatted) {
+                endpoints.append(formatted)
+            }
+        }
+        let loopback = "http://127.0.0.1:\(host.port)"
+        if !endpoints.contains(loopback) {
+            endpoints.append(loopback)
+        }
+        return endpoints
+    }
+
+    func startMonitoring() {
+        guard !isMonitoring else { return }
+        isMonitoring = true
+        if !hasLoadedBuildInfo {
+            loadBuildInfo()
+        }
         startPolling(delayed: false)
+    }
+
+    func stopMonitoring() {
+        isMonitoring = false
+        pollingTask?.cancel()
+        pollingTask = nil
     }
 
     func perform(_ action: HostAction) async {
@@ -28,11 +63,37 @@ final class HostServiceModel: ObservableObject {
         case .success(let updated):
             snapshot = updated
         case .failure(let error):
-            errorMessage = Self.describeError(error)
+            errorMessage = error.localizedDescription
         }
 
         isBusy = false
-        startPolling(delayed: true)
+        if isMonitoring {
+            startPolling(delayed: true)
+        }
+    }
+
+    func provisionLocalConnection() async throws -> UDSLocalTokenGrant {
+        let deviceName = Host.current().localizedName ?? "Mac"
+        return try await Task.detached(priority: .userInitiated) {
+            try LocalHostService.provisionLocalConnection(deviceName: deviceName)
+        }.value
+    }
+
+    func createPairingCode(label: String? = nil) async {
+        isCreatingPairingCode = true
+        defer { isCreatingPairingCode = false }
+        let result = await Task.detached(priority: .userInitiated) {
+            Result {
+                try LocalHostService.createPairingCode(label: label)
+            }
+        }.value
+        switch result {
+        case .success(let grant):
+            pairingGrant = grant
+            errorMessage = nil
+        case .failure(let error):
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func startPolling(delayed: Bool) {
@@ -42,15 +103,16 @@ final class HostServiceModel: ObservableObject {
                 try? await Task.sleep(for: .seconds(3))
             }
             while !Task.isCancelled {
-                guard let self else { return }
+                guard let self, self.isMonitoring else { return }
                 if !self.isBusy {
                     let result = await self.runHostService(.status)
-                    guard !Task.isCancelled, !self.isBusy else { return }
+                    guard !Task.isCancelled, self.isMonitoring, !self.isBusy else { return }
                     switch result {
                     case .success(let updated):
                         self.snapshot = updated
+                        self.errorMessage = nil
                     case .failure(let error):
-                        self.errorMessage = Self.describeError(error)
+                        self.errorMessage = error.localizedDescription
                     }
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -59,13 +121,14 @@ final class HostServiceModel: ObservableObject {
     }
 
     private func loadBuildInfo() {
+        hasLoadedBuildInfo = true
         let resourcePath = Bundle.main.resourcePath ?? Bundle.main.bundlePath
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
         let isDev = !Bundle.main.bundlePath.hasSuffix(".app")
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 Result {
-                    try SkyHostMacOSFFI.readBuildInfo(
+                    try LocalHostService.readBuildInfo(
                         resourcePath: resourcePath,
                         appVersion: appVersion,
                         isDev: isDev
@@ -78,7 +141,7 @@ final class HostServiceModel: ObservableObject {
                 self.buildInfo = info
                 self.buildInfoError = nil
             case .failure(let error):
-                self.buildInfoError = Self.describeError(error)
+                self.buildInfoError = error.localizedDescription
             }
         }
     }
@@ -86,22 +149,8 @@ final class HostServiceModel: ObservableObject {
     private func runHostService(_ action: HostAction) async -> Result<HostSnapshot, Error> {
         await Task.detached(priority: .userInitiated) {
             Result {
-                try SkyHostMacOSFFI.hostService(action: action)
+                try LocalHostService.perform(action)
             }
         }.value
-    }
-
-    private static func describeError(_ error: Error) -> String {
-        if let serviceError = error as? HostServiceError {
-            switch serviceError {
-            case .Service(let code, let message):
-                return "\(message) (\(code))"
-            case .BuildInfo(let message):
-                return message
-            case .UnsupportedPlatform:
-                return "Unsupported platform"
-            }
-        }
-        return error.localizedDescription
     }
 }

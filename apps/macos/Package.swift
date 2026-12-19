@@ -15,16 +15,12 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../../apple/SkyKit"),
-        .package(path: "../../apple/SkyCoreFFI"),
-        .package(path: "../../apple/SkyHostMacOSFFI"),
     ],
     targets: [
         .executableTarget(
             name: "Sky",
             dependencies: [
                 .product(name: "SkyKit", package: "SkyKit"),
-                .product(name: "SkyCoreFFI", package: "SkyCoreFFI"),
-                .product(name: "SkyHostMacOSFFI", package: "SkyHostMacOSFFI"),
             ]
         ),
     ]

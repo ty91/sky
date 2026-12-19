@@ -65,12 +65,6 @@ async function main() {
     runInherit('pnpm', ['build:standalone', '--desktop']);
   }
 
-  const ffiArgs = [path.join(root, 'scripts/build-apple-ffi.mjs'), '--macos-only'];
-  if (debug) {
-    ffiArgs.push('--debug');
-  }
-  runInherit('node', ffiArgs);
-
   const swiftArgs = [
     'build',
     '--package-path',
@@ -124,6 +118,10 @@ async function main() {
     CFBundleVersion: manifest.version,
     LSMinimumSystemVersion: '13.0',
     NSHighResolutionCapable: true,
+    NSAppTransportSecurity: {
+      NSAllowsArbitraryLoads: true,
+    },
+    NSLocalNetworkUsageDescription: 'Allow Sky to connect to your Sky host over Tailscale or your local network.',
   };
   const infoPlistPath = path.join(contents, 'Info.plist');
   await writeFile(infoPlistPath, `${JSON.stringify(infoPlist, null, 2)}\n`);
