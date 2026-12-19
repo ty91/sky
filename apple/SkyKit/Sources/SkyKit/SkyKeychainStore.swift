@@ -1,8 +1,30 @@
 import Foundation
 import Security
-import SkyCoreFFI
 
-public final class KeychainSecretStore: FfiSecretStore, Sendable {
+public enum SkySecretStoreError: Error, LocalizedError, Sendable, Equatable {
+    case encodingFailed
+    case decodingFailed
+    case keychainFailure(status: Int32, message: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .encodingFailed:
+            return "Failed to encode secret as UTF-8."
+        case .decodingFailed:
+            return "Stored secret is not valid UTF-8."
+        case .keychainFailure(_, let message):
+            return message
+        }
+    }
+}
+
+public protocol SkySecretStore: Sendable {
+    func get(key: String) throws -> String?
+    func set(key: String, value: String) throws
+    func delete(key: String) throws
+}
+
+public final class KeychainSecretStore: SkySecretStore, Sendable {
     public let service: String
     public let accessGroup: String?
 
@@ -22,17 +44,17 @@ public final class KeychainSecretStore: FfiSecretStore, Sendable {
             return nil
         }
         guard status == errSecSuccess else {
-            throw FfiError.Storage(message: statusMessage(status))
+            throw SkySecretStoreError.keychainFailure(status: status, message: statusMessage(status))
         }
         guard let data = item as? Data, let value = String(data: data, encoding: .utf8) else {
-            throw FfiError.Storage(message: "Invalid UTF-8 data stored in Keychain")
+            throw SkySecretStoreError.decodingFailed
         }
         return value
     }
 
     public func set(key: String, value: String) throws {
         guard let data = value.data(using: .utf8) else {
-            throw FfiError.Storage(message: "Failed to encode secret as UTF-8")
+            throw SkySecretStoreError.encodingFailed
         }
 
         let query = baseQuery(for: key)
@@ -44,7 +66,10 @@ public final class KeychainSecretStore: FfiSecretStore, Sendable {
             return
         }
         if updateStatus != errSecItemNotFound {
-            throw FfiError.Storage(message: statusMessage(updateStatus))
+            throw SkySecretStoreError.keychainFailure(
+                status: updateStatus,
+                message: statusMessage(updateStatus)
+            )
         }
 
         var addQuery = query
@@ -52,7 +77,10 @@ public final class KeychainSecretStore: FfiSecretStore, Sendable {
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
-            throw FfiError.Storage(message: statusMessage(addStatus))
+            throw SkySecretStoreError.keychainFailure(
+                status: addStatus,
+                message: statusMessage(addStatus)
+            )
         }
     }
 
@@ -62,7 +90,7 @@ public final class KeychainSecretStore: FfiSecretStore, Sendable {
         if status == errSecSuccess || status == errSecItemNotFound {
             return
         }
-        throw FfiError.Storage(message: statusMessage(status))
+        throw SkySecretStoreError.keychainFailure(status: status, message: statusMessage(status))
     }
 
     private func baseQuery(for key: String) -> [String: Any] {
@@ -85,7 +113,7 @@ public final class KeychainSecretStore: FfiSecretStore, Sendable {
     }
 }
 
-public final class InMemorySecretStore: FfiSecretStore, @unchecked Sendable {
+public final class InMemorySecretStore: SkySecretStore, @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: String]
 

@@ -1,0 +1,622 @@
+import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
+public enum OperationsTab: String, CaseIterable, Identifiable, Sendable {
+    case settings
+    case prompts
+    case scheduler
+    case devices
+    case logs
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .settings:
+            return "설정"
+        case .prompts:
+            return "프롬프트"
+        case .scheduler:
+            return "스케줄러"
+        case .devices:
+            return "기기"
+        case .logs:
+            return "로그"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .settings:
+            return "slider.horizontal.3"
+        case .prompts:
+            return "doc.text"
+        case .scheduler:
+            return "calendar.badge.clock"
+        case .devices:
+            return "laptopcomputer.and.iphone"
+        case .logs:
+            return "terminal"
+        }
+    }
+}
+
+public struct OperationsSheetView: View {
+    @ObservedObject private var store: SkyAppStore
+    @State private var selectedTab: OperationsTab
+
+    public init(store: SkyAppStore, initialTab: OperationsTab = .settings) {
+        self.store = store
+        self._selectedTab = State(initialValue: initialTab)
+    }
+
+    public var body: some View {
+        TabView(selection: $selectedTab) {
+            AgentSettingsTabView(store: store)
+                .tabItem {
+                    Label(OperationsTab.settings.title, systemImage: OperationsTab.settings.systemImage)
+                }
+                .tag(OperationsTab.settings)
+
+            PromptsTabView(store: store)
+                .tabItem {
+                    Label(OperationsTab.prompts.title, systemImage: OperationsTab.prompts.systemImage)
+                }
+                .tag(OperationsTab.prompts)
+
+            SchedulerTabView(store: store)
+                .tabItem {
+                    Label(OperationsTab.scheduler.title, systemImage: OperationsTab.scheduler.systemImage)
+                }
+                .tag(OperationsTab.scheduler)
+
+            DevicesTabView(store: store)
+                .tabItem {
+                    Label(OperationsTab.devices.title, systemImage: OperationsTab.devices.systemImage)
+                }
+                .tag(OperationsTab.devices)
+
+            LogsDiagnosticsTabView(store: store)
+                .tabItem {
+                    Label(OperationsTab.logs.title, systemImage: OperationsTab.logs.systemImage)
+                }
+                .tag(OperationsTab.logs)
+        }
+        #if os(macOS)
+        .frame(minWidth: 640, minHeight: 480)
+        #endif
+    }
+}
+
+private struct AgentSettingsTabView: View {
+    @ObservedObject var store: SkyAppStore
+
+    @State private var backend: AgentBackend = .pi
+    @State private var model: String = ""
+    @State private var effortChoice: String = "none"
+    @State private var workspace: String = ""
+    @State private var oauthTokenDraft: String = ""
+    @State private var isSaving = false
+
+    private static let claudeSecretName = "claudeAgentSdk.oauthToken"
+
+    var body: some View {
+        Form {
+            Section("에이전트") {
+                Picker("백엔드", selection: $backend) {
+                    Text("Pi").tag(AgentBackend.pi)
+                    Text("Claude Agent SDK").tag(AgentBackend.claudeAgentSDK)
+                }
+
+                TextField("모델", text: $model)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+
+                Picker("Effort", selection: $effortChoice) {
+                    Text("기본값").tag("none")
+                    ForEach(AgentEffort.allCases, id: \.rawValue) { level in
+                        Text(level.rawValue).tag(level.rawValue)
+                    }
+                }
+
+                TextField("워크스페이스", text: $workspace)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+
+                HStack {
+                    Button("저장") {
+                        Task {
+                            await saveSettings()
+                        }
+                    }
+                    .disabled(isSaving || store.configuration == nil)
+
+                    if store.configuration?.restartRequired == true {
+                        Spacer()
+                        Button("재시작") {
+                            Task {
+                                await store.requestRestart()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+
+            Section("Claude OAuth") {
+                if let metadata = store.configuration?.secrets[Self.claudeSecretName] {
+                    LabeledContent("상태") {
+                        Text(metadata.configured ? (metadata.source?.rawValue ?? "configured") : "미설정")
+                    }
+                }
+
+                SecureField("토큰", text: $oauthTokenDraft)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+
+                HStack {
+                    Button("토큰 저장") {
+                        let token = oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !token.isEmpty else { return }
+                        oauthTokenDraft = ""
+                        Task {
+                            await store.setSecret(name: Self.claudeSecretName, value: token)
+                        }
+                    }
+                    .disabled(oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Spacer()
+
+                    if store.configuration?.secrets[Self.claudeSecretName]?.configured == true {
+                        Button("토큰 삭제", role: .destructive) {
+                            Task {
+                                await store.deleteSecret(name: Self.claudeSecretName)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            await store.refreshConfiguration()
+            syncDrafts()
+        }
+        .onChange(of: store.configuration) { _ in
+            syncDrafts()
+        }
+    }
+
+    private func syncDrafts() {
+        guard let config = store.configuration else { return }
+        backend = config.settings.agentBackend
+        model = config.settings.model ?? ""
+        effortChoice = config.settings.effort?.rawValue ?? "none"
+        workspace = config.settings.workspace
+    }
+
+    private func saveSettings() async {
+        guard let config = store.configuration else { return }
+        isSaving = true
+        defer { isSaving = false }
+        let effortPatch: PatchField<AgentEffort>
+        if effortChoice == "none" {
+            effortPatch = .clear
+        } else if let parsed = AgentEffort(rawValue: effortChoice) {
+            effortPatch = .set(parsed)
+        } else {
+            effortPatch = .unchanged
+        }
+        let patch = SettingsPatch(
+            agentBackend: backend,
+            model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+            effort: effortPatch,
+            workspace: workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        await store.patchConfiguration(expectedRevision: config.revision, patch: patch)
+    }
+}
+
+private struct PromptsTabView: View {
+    @ObservedObject var store: SkyAppStore
+    @State private var selectedRole: WorkspacePromptRole = .soul
+
+    private var prompts: [WorkspacePromptEntry] {
+        store.prompts?.prompts ?? []
+    }
+
+    private var selectedPrompt: WorkspacePromptEntry? {
+        prompts.first(where: { $0.role == selectedRole }) ?? prompts.first
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("파일", selection: $selectedRole) {
+                    ForEach(WorkspacePromptRole.allCases, id: \.self) { role in
+                        Text(filename(for: role)).tag(role)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Button {
+                    Task {
+                        await store.refreshPrompts()
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding()
+
+            Divider()
+
+            if let entry = selectedPrompt {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(entry.filename)
+                            .font(.headline)
+                        Spacer()
+                        Text(entry.status.rawValue)
+                            .font(.caption)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                    }
+
+                    ScrollView {
+                        Text(entry.content ?? "")
+                            .font(.system(.body, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding()
+            } else {
+                Spacer()
+                ProgressView()
+                Spacer()
+            }
+        }
+        .task {
+            await store.refreshPrompts()
+        }
+    }
+
+    private func filename(for role: WorkspacePromptRole) -> String {
+        switch role {
+        case .soul:
+            return "SOUL.md"
+        case .agents:
+            return "AGENTS.md"
+        case .user:
+            return "USER.md"
+        case .memory:
+            return "MEMORY.md"
+        }
+    }
+}
+
+private struct SchedulerTabView: View {
+    @ObservedObject var store: SkyAppStore
+
+    var body: some View {
+        List {
+            ForEach(store.scheduledJobs) { job in
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(job.title)
+                                .font(.headline)
+                            Text(job.kind.rawValue)
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                            Text(job.status.rawValue)
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(statusColor(job.status).opacity(0.2)))
+                                .foregroundStyle(statusColor(job.status))
+                        }
+
+                        Text("\(job.nextRunAt) · \(job.timezone) · #\(job.runCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if job.status == .pending {
+                        Button("취소", role: .destructive) {
+                            Task {
+                                await store.cancelScheduledJob(job.id)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .task {
+            await store.refreshScheduledJobs()
+        }
+    }
+
+    private func statusColor(_ status: ScheduledJobStatus) -> Color {
+        switch status {
+        case .pending:
+            return .blue
+        case .running:
+            return .orange
+        case .done:
+            return .green
+        case .cancelled:
+            return .secondary
+        case .failed:
+            return .red
+        }
+    }
+}
+
+private struct DevicesTabView: View {
+    @ObservedObject var store: SkyAppStore
+
+    var body: some View {
+        Form {
+            Section("페어링") {
+                Button("페어링 코드 생성") {
+                    Task {
+                        await store.createPairingCode()
+                    }
+                }
+
+                if let grant = store.latestPairingGrant {
+                    let primaryEndpoint = grant.endpoints.first ?? "http://127.0.0.1:\(grant.port)"
+                    let qrPayload = PairingQRPayload(
+                        endpoint: primaryEndpoint,
+                        code: grant.code,
+                        hostId: grant.hostId
+                    )
+
+                    HStack {
+                        Spacer()
+                        QRCodeView(payload: qrPayload.toURI(), size: 180)
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+
+                    LabeledContent("코드") {
+                        HStack(spacing: 8) {
+                            Text(grant.code)
+                                .font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                            Button {
+                                copyToClipboard(grant.code)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+
+                    LabeledContent("만료") {
+                        Text(grant.expiresAt)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(grant.endpoints, id: \.self) { endpoint in
+                        HStack {
+                            Text(endpoint)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button {
+                                copyToClipboard(endpoint)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+
+            Section("연결된 기기") {
+                ForEach(store.devices) { device in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(device.name)
+                                    .font(.headline)
+                                Text(device.platform.rawValue)
+                                    .font(.caption2)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                                if device.isLocal {
+                                    Text("Local")
+                                        .font(.caption2)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                                }
+                            }
+                            Text(device.id)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button("해제", role: .destructive) {
+                            Task {
+                                await store.revokeDevice(device.id)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            await store.refreshDevices()
+        }
+    }
+
+    private func copyToClipboard(_ value: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = value
+        #endif
+    }
+}
+
+private struct LogsDiagnosticsTabView: View {
+    @ObservedObject var store: SkyAppStore
+    @State private var selectedSection: Int = 0
+    @State private var levelFilter: LogLevel? = nil
+
+    private var filteredLogs: [LogRecord] {
+        guard let levelFilter else { return store.logs }
+        return store.logs.filter { $0.level == levelFilter }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("", selection: $selectedSection) {
+                    Text("로그").tag(0)
+                    Text("진단").tag(1)
+                }
+                .pickerStyle(.segmented)
+
+                if selectedSection == 0 {
+                    Picker("레벨", selection: $levelFilter) {
+                        Text("전체").tag(LogLevel?.none)
+                        ForEach(LogLevel.allCases, id: \.self) { level in
+                            Text(level.rawValue).tag(LogLevel?.some(level))
+                        }
+                    }
+                    .frame(maxWidth: 140)
+                } else {
+                    Button {
+                        Task {
+                            await store.refreshDiagnostics()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding()
+
+            Divider()
+
+            if selectedSection == 0 {
+                List(filteredLogs) { record in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(record.level.rawValue.uppercased())
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(logLevelColor(record.level))
+                            Text(record.scope)
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Text(record.timestamp)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(record.message)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+            } else {
+                List(store.diagnostics?.checks ?? []) { check in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: diagnosticIcon(check.status))
+                            .foregroundStyle(diagnosticColor(check.status))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(check.id)
+                                .font(.caption.weight(.semibold))
+                            Text(check.summary)
+                                .font(.subheadline)
+                            if let detail = check.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let remediation = check.remediation, !remediation.isEmpty {
+                                Text(remediation)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .task {
+            await store.startLogsStream()
+            await store.refreshDiagnostics()
+        }
+        .onDisappear {
+            Task {
+                await store.stopLogsStream()
+            }
+        }
+    }
+
+    private func logLevelColor(_ level: LogLevel) -> Color {
+        switch level {
+        case .debug:
+            return .secondary
+        case .info:
+            return .blue
+        case .warn:
+            return .orange
+        case .error:
+            return .red
+        }
+    }
+
+    private func diagnosticIcon(_ status: DiagnosticStatus) -> String {
+        switch status {
+        case .pass:
+            return "checkmark.circle.fill"
+        case .warn:
+            return "exclamationmark.triangle.fill"
+        case .fail:
+            return "xmark.octagon.fill"
+        }
+    }
+
+    private func diagnosticColor(_ status: DiagnosticStatus) -> Color {
+        switch status {
+        case .pass:
+            return .green
+        case .warn:
+            return .orange
+        case .fail:
+            return .red
+        }
+    }
+}

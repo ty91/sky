@@ -14,22 +14,14 @@ let package = Package(
             targets: ["SkyKit"]
         ),
     ],
-    dependencies: [
-        .package(path: "../SkyCoreFFI"),
-    ],
     targets: [
         .target(
             name: "SkyKit",
-            dependencies: [
-                .product(name: "SkyCoreFFI", package: "SkyCoreFFI"),
-            ]
+            dependencies: []
         ),
         .testTarget(
             name: "SkyKitTests",
-            dependencies: [
-                "SkyKit",
-                .product(name: "SkyCoreFFI", package: "SkyCoreFFI"),
-            ]
+            dependencies: ["SkyKit"]
         ),
     ]
 )
