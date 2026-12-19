@@ -16,6 +16,9 @@ import type {
   CreateAgentSessionOptions,
 } from './types.js';
 
+const TOOL_SUMMARY_MAX_LENGTH = 80;
+const TOOL_SUMMARY_KEYS = ['command', 'file_path', 'pattern', 'query', 'path', 'url', 'title', 'prompt'] as const;
+
 type PiSession = Awaited<ReturnType<typeof piCreateAgentSession>>['session'];
 type PiModelRuntimeInstance = Awaited<ReturnType<typeof PiModelRuntime.create>>;
 type PiBackendDeps = {
@@ -41,6 +44,10 @@ type PiSessionEvent = {
   message?: PiMessage;
   messages?: PiMessage[];
   willRetry?: boolean;
+  toolCallId?: unknown;
+  toolName?: unknown;
+  args?: unknown;
+  isError?: unknown;
   assistantMessageEvent?: {
     type: string;
     delta?: unknown;
@@ -54,6 +61,25 @@ const DEFAULT_PI_BACKEND_DEPS: PiBackendDeps = {
   ModelRuntime: PiModelRuntime,
   SessionManager: PiSessionManager,
 };
+
+function summarizeToolArgs(args: unknown): string | undefined {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return undefined;
+  }
+  const record = args as Record<string, unknown>;
+  for (const key of TOOL_SUMMARY_KEYS) {
+    const value = record[key];
+    if (typeof value === 'string') {
+      const collapsed = value.replace(/\s+/g, ' ').trim();
+      if (collapsed.length > 0) {
+        return collapsed.length > TOOL_SUMMARY_MAX_LENGTH
+          ? collapsed.slice(0, TOOL_SUMMARY_MAX_LENGTH)
+          : collapsed;
+      }
+    }
+  }
+  return undefined;
+}
 
 function resolveModel(modelRuntime: PiModelRuntimeInstance, modelName: string) {
   const slash = modelName.indexOf('/');
@@ -138,11 +164,6 @@ function extractPiAssistantMessageText(event: PiSessionEvent): string | undefine
   return text.length > 0 ? text : undefined;
 }
 
-/**
- * The agent run finished. Pi's `agent_end` carries the full message list; the
- * final answer is the last assistant message. `willRetry` means another
- * `agent_end` will follow, so we only treat a non-retrying end as the turn end.
- */
 function extractPiTurnEndText(event: PiSessionEvent): string | undefined {
   if (event.type !== 'agent_end' || event.willRetry) {
     return undefined;
@@ -187,10 +208,38 @@ function toAgentSession(session: PiSession): AgentSession {
     abort: () => session.abort(),
     dispose: () => session.dispose(),
     subscribe: (listener) =>
-      session.subscribe((event) => {
+      session.subscribe((rawEvent) => {
+        const event = rawEvent as PiSessionEvent;
         const delta = extractPiTextDelta(event);
         if (delta !== undefined) {
           listener({ type: 'text_delta', delta });
+          return;
+        }
+        if (
+          event.type === 'tool_execution_start' &&
+          typeof event.toolCallId === 'string' &&
+          typeof event.toolName === 'string'
+        ) {
+          const summary = summarizeToolArgs(event.args);
+          listener({
+            type: 'tool_start',
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            ...(summary !== undefined ? { summary } : {}),
+          });
+          return;
+        }
+        if (
+          event.type === 'tool_execution_end' &&
+          typeof event.toolCallId === 'string' &&
+          typeof event.toolName === 'string'
+        ) {
+          listener({
+            type: 'tool_end',
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            ...(event.isError === true ? { isError: true } : {}),
+          });
           return;
         }
         const assistantText = extractPiAssistantMessageText(event);
@@ -224,7 +273,10 @@ export function createPiSessionFactoryWithDeps(
         noContextFiles: true,
       });
       await resourceLoader.reload();
-      const customTools = agent.customToolsFactory?.({ conversationId: conversation.id, links: conversation.links }).map(toPiToolDefinition);
+      const customTools = agent.customToolsFactory?.({
+        conversationId: conversation.id,
+        links: conversation.links,
+      }).map(toPiToolDefinition);
       const { session } = await deps.createAgentSession({
         cwd,
         agentDir,

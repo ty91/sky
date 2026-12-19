@@ -24,6 +24,7 @@ export type SkyHome = Readonly<{
   databaseWalFile: string;
   databaseShmFile: string;
   transcriptsDir: string;
+  attachmentsDir: string;
   memoryCursorFile: string;
   maintenanceStateFile: string;
   workspaceDir: string;
@@ -217,6 +218,7 @@ export function prepareSkyHome(home: SkyHome): void {
   ensurePrivateDirectory(home.runDir);
   ensurePrivateDirectory(home.logsDir);
   ensurePrivateDirectory(home.transcriptsDir);
+  ensurePrivateDirectory(home.attachmentsDir);
   ensurePrivateDirectory(home.workspaceDir);
 
   for (const file of [
@@ -264,6 +266,7 @@ export function createSkyHome(options: CreateSkyHomeOptions = {}): SkyHome {
     databaseWalFile: `${databaseFile}-wal`,
     databaseShmFile: `${databaseFile}-shm`,
     transcriptsDir: path.join(rootDir, 'transcripts'),
+    attachmentsDir: path.join(rootDir, 'attachments'),
     memoryCursorFile: path.join(rootDir, 'memory-cursors.json'),
     maintenanceStateFile: path.join(rootDir, 'maintenance-state.json'),
     workspaceDir: path.join(rootDir, 'workspace'),

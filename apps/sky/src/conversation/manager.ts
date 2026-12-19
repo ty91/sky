@@ -19,6 +19,8 @@ export type {
   ConversationManagerOptions,
   ConversationRecord,
   ConversationStore,
+  ConversationToolEndEvent,
+  ConversationToolStartEvent,
   ConversationTurnOptions,
   ConversationTurnResult,
   CreateConversationOptions,
@@ -78,10 +80,6 @@ function resolveAgentModel(agent: AgentConfig): string {
   return agent.model ?? '';
 }
 
-/**
- * Applies a per-conversation model override. Returns the same object when there is
- * nothing to change so identity-based comparisons in tests stay stable.
- */
 function withConversationModel(agent: AgentConfig, model: string | undefined): AgentConfig {
   if (!model || model === agent.model) {
     return agent;
@@ -143,6 +141,30 @@ function wireStreaming(entry: ConversationEntry, session: AgentSession): void {
     if (event.type === 'text_delta') {
       entry.activeText += event.delta;
       const maybeTask = entry.activeOptions?.onTextDelta?.(event.delta);
+      if (maybeTask) {
+        entry.activeDeltaTasks.push(Promise.resolve(maybeTask));
+      }
+      return;
+    }
+
+    if (event.type === 'tool_start') {
+      const maybeTask = entry.activeOptions?.onToolStart?.({
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        ...(event.summary !== undefined ? { summary: event.summary } : {}),
+      });
+      if (maybeTask) {
+        entry.activeDeltaTasks.push(Promise.resolve(maybeTask));
+      }
+      return;
+    }
+
+    if (event.type === 'tool_end') {
+      const maybeTask = entry.activeOptions?.onToolEnd?.({
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        ...(event.isError !== undefined ? { isError: event.isError } : {}),
+      });
       if (maybeTask) {
         entry.activeDeltaTasks.push(Promise.resolve(maybeTask));
       }
@@ -257,7 +279,7 @@ export function createConversationManager(options: ConversationManagerOptions): 
   const sessions = new Map<string, ConversationEntry>();
 
   function resolveAgent<T extends AgentConfig | undefined>(id: string, agent: T): T {
-    return (agent ? (withConversationModel(agent, store.get(id)?.model) as T) : agent);
+    return agent ? (withConversationModel(agent, store.get(id)?.model) as T) : agent;
   }
 
   function getPersistedSession(
@@ -325,8 +347,6 @@ export function createConversationManager(options: ConversationManagerOptions): 
         if (!conversation) {
           return { kind: 'error', error: new UnknownConversationError(id) };
         }
-        // Resolved when the session opens so Slack turns, scheduled reminders,
-        // and post-restart triggers all land on the conversation's chosen model.
         const agent = withConversationModel(rawAgent, conversation.model);
         const cwd = agent.cwd ?? options.defaultCwd;
         const persisted = getPersistedSession(id, agent);
@@ -372,8 +392,7 @@ export function createConversationManager(options: ConversationManagerOptions): 
           const session = await getSession(entry);
           await session.abort();
         } catch {
-          // If session creation or abort fails, the active worker will resolve
-          // the interrupted/error state through the normal prompt path.
+          void 0;
         }
       }
 
@@ -382,6 +401,33 @@ export function createConversationManager(options: ConversationManagerOptions): 
       }
 
       return deferred.promise;
+    },
+
+    async abort(id) {
+      const entry = sessions.get(id);
+      if (!entry) {
+        return false;
+      }
+
+      let aborted = false;
+      if (entry.pending) {
+        entry.pending.deferred.resolve({ kind: 'interrupted' });
+        entry.pending = undefined;
+        aborted = true;
+      }
+
+      if (entry.activeTurnId !== undefined) {
+        entry.activeTurnInterrupted = true;
+        aborted = true;
+        try {
+          const session = await getSession(entry);
+          await session.abort();
+        } catch {
+          return aborted;
+        }
+      }
+
+      return aborted;
     },
 
     has(id, rawAgent) {
@@ -453,12 +499,11 @@ export function createConversationManager(options: ConversationManagerOptions): 
               updatedAt: Math.max(stored?.updatedAt ?? 0, entry.updatedAt),
             });
           } catch {
-            // A session that failed before producing an identifier is not listable.
+            void 0;
           }
         }),
       );
 
-      // oxlint-disable-next-line unicorn/no-array-sort -- this sorts a fresh array copy.
       return [...summaries.values()].sort(
         (left, right) =>
           right.updatedAt - left.updatedAt || left.conversationId.localeCompare(right.conversationId),
@@ -489,7 +534,7 @@ export function createConversationManager(options: ConversationManagerOptions): 
         entry.unsubscribe?.();
         session.dispose();
       } catch {
-        // close is best-effort once the entry has been removed from the map.
+        void 0;
       }
     },
 

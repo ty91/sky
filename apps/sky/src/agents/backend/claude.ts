@@ -29,11 +29,9 @@ import type {
 
 const CLAUDE_MCP_SERVER_NAME = 'sky';
 const CLAUDE_MODEL_PROVIDER = 'anthropic';
+const TOOL_SUMMARY_MAX_LENGTH = 80;
+const TOOL_SUMMARY_KEYS = ['command', 'file_path', 'pattern', 'query', 'path', 'url', 'title', 'prompt'] as const;
 
-// Rechecked against @anthropic-ai/claude-agent-sdk 0.3.201 sdk-tools.d.ts.
-// Main-agent tools TaskOutput, TaskStop, TodoWrite, and Skill are supported in
-// this version; Agent is an SDK feature outside Options.tools and is
-// intentionally filtered from this adapter's built-in tool allowlist.
 const SUPPORTED_CLAUDE_BUILTIN_TOOLS = new Set([
   'Bash',
   'Read',
@@ -74,11 +72,44 @@ type ToolSelection = {
   allowed?: string[];
 };
 
+type ExtractedToolUse = {
+  toolCallId: string;
+  toolName: string;
+  summary?: string;
+};
+
+type ExtractedToolResult = {
+  toolCallId: string;
+  isError: boolean;
+};
+
+function summarizeToolInput(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return undefined;
+  }
+  const record = input as Record<string, unknown>;
+  for (const key of TOOL_SUMMARY_KEYS) {
+    const value = record[key];
+    if (typeof value === 'string') {
+      const collapsed = value.replace(/\s+/g, ' ').trim();
+      if (collapsed.length > 0) {
+        return collapsed.length > TOOL_SUMMARY_MAX_LENGTH
+          ? collapsed.slice(0, TOOL_SUMMARY_MAX_LENGTH)
+          : collapsed;
+      }
+    }
+  }
+  return undefined;
+}
+
 function resolveSystemPrompt(agent: AgentConfig): string {
   return agent.systemPromptLoader ? agent.systemPromptLoader() : agent.systemPrompt;
 }
 
-function resolveSessionSystemPrompt(agent: AgentConfig, resume: CreateAgentSessionOptions['resume']): string {
+function resolveSessionSystemPrompt(
+  agent: AgentConfig,
+  resume: CreateAgentSessionOptions['resume'],
+): string {
   if (resume) {
     return resume.systemPrompt || agent.systemPrompt;
   }
@@ -223,6 +254,67 @@ function extractClaudeAssistantText(message: SDKMessage): string | undefined {
   return text.length > 0 ? text : undefined;
 }
 
+function extractClaudeToolUses(message: SDKMessage): ExtractedToolUse[] {
+  if (message.type !== 'assistant') {
+    return [];
+  }
+
+  const content = (message.message as { content?: unknown }).content;
+  if (!Array.isArray(content)) {
+    return [];
+  }
+
+  const uses: ExtractedToolUse[] = [];
+  for (const block of content) {
+    const candidate = block as {
+      type?: unknown;
+      id?: unknown;
+      name?: unknown;
+      input?: unknown;
+    };
+    if (
+      candidate.type === 'tool_use' &&
+      typeof candidate.id === 'string' &&
+      typeof candidate.name === 'string'
+    ) {
+      const summary = summarizeToolInput(candidate.input);
+      uses.push({
+        toolCallId: candidate.id,
+        toolName: candidate.name,
+        ...(summary !== undefined ? { summary } : {}),
+      });
+    }
+  }
+  return uses;
+}
+
+function extractClaudeToolResults(message: SDKMessage): ExtractedToolResult[] {
+  if (message.type !== 'user') {
+    return [];
+  }
+
+  const content = (message.message as { content?: unknown }).content;
+  if (!Array.isArray(content)) {
+    return [];
+  }
+
+  const results: ExtractedToolResult[] = [];
+  for (const block of content) {
+    const candidate = block as {
+      type?: unknown;
+      tool_use_id?: unknown;
+      is_error?: unknown;
+    };
+    if (candidate.type === 'tool_result' && typeof candidate.tool_use_id === 'string') {
+      results.push({
+        toolCallId: candidate.tool_use_id,
+        isError: candidate.is_error === true,
+      });
+    }
+  }
+  return results;
+}
+
 function formatResultError(message: SDKMessage): Error | undefined {
   if (message.type !== 'result' || message.subtype === 'success') {
     return undefined;
@@ -334,6 +426,7 @@ class ClaudeAgentSdkSession implements AgentSession {
     };
     this.activeTurn = turn;
 
+    const openTools = new Map<string, string>();
     let resultError: Error | undefined;
 
     try {
@@ -357,14 +450,49 @@ class ClaudeAgentSdkSession implements AgentSession {
           continue;
         }
 
-        const assistantText = extractClaudeAssistantText(message);
-        if (assistantText !== undefined) {
-          this.emit({ type: 'assistant_message', text: assistantText });
+        if (message.type === 'assistant') {
+          const assistantText = extractClaudeAssistantText(message);
+          if (assistantText !== undefined) {
+            this.emit({ type: 'assistant_message', text: assistantText });
+          }
+          for (const toolUse of extractClaudeToolUses(message)) {
+            openTools.set(toolUse.toolCallId, toolUse.toolName);
+            this.emit({
+              type: 'tool_start',
+              toolCallId: toolUse.toolCallId,
+              toolName: toolUse.toolName,
+              ...(toolUse.summary !== undefined ? { summary: toolUse.summary } : {}),
+            });
+          }
+          continue;
+        }
+
+        if (message.type === 'user') {
+          for (const toolResult of extractClaudeToolResults(message)) {
+            const toolName = openTools.get(toolResult.toolCallId) ?? 'tool';
+            openTools.delete(toolResult.toolCallId);
+            this.emit({
+              type: 'tool_end',
+              toolCallId: toolResult.toolCallId,
+              toolName,
+              ...(toolResult.isError ? { isError: true } : {}),
+            });
+          }
           continue;
         }
 
         if (message.type === 'result') {
           input.end();
+          for (const [toolCallId, toolName] of openTools) {
+            this.emit({
+              type: 'tool_end',
+              toolCallId,
+              toolName,
+              ...(message.subtype !== 'success' ? { isError: true } : {}),
+            });
+          }
+          openTools.clear();
+
           if (turn.interrupted) {
             continue;
           }
@@ -432,9 +560,6 @@ class ClaudeAgentSdkSession implements AgentSession {
     const toolSelection = resolveToolSelection(this.options.agent.tools, this.customToolNames);
     const pathToClaudeCodeExecutable = this.deps.resolveClaudeCodeExecutable();
 
-    // Per TY-6 verification, per-turn query has no idle subprocess, but each active
-    // turn spawns about 330 MB RSS and pays about 200 ms spawn overhead. A manager
-    // concurrency cap is intentionally out of this slice's scope.
     return {
       cwd: this.options.cwd,
       systemPrompt: this.systemPromptValue,

@@ -23,7 +23,7 @@ export type ScheduledJobDispatcher = {
   notifyFailure(job: ScheduledJob, error: Error, attempts: number): Promise<void>;
 };
 
-function buildScheduledJobNotice(job: ScheduledJob): string {
+export function buildScheduledJobNotice(job: ScheduledJob): string {
   return [
     '<system-reminder>',
     'This is a synthetic scheduled trigger from the Sky harness, not a user message.',

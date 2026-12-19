@@ -12,7 +12,7 @@ export const CANCEL_SCHEDULED_TOOL_NAME = 'cancel_scheduled';
 
 export type ScheduledToolDependencies = {
   store: ScheduledJobStore;
-  channelId: string;
+  channelId?: string;
   now?: () => number;
   createId?: () => string;
 };
@@ -45,7 +45,7 @@ const SCHEDULE_REMINDER_INPUT_SCHEMA = {
     .string()
     .min(1)
     .optional()
-    .describe('Slack channel ID. Defaults to the current conversation channel.'),
+    .describe('Optional target channel identifier. Defaults to the current conversation channel.'),
 };
 
 function parseWhen(value: string): number | undefined {
@@ -65,7 +65,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
       name: SCHEDULE_REMINDER_TOOL_NAME,
       label: 'Schedule reminder',
       description: [
-        'Schedule a reminder that wakes the main agent and sends a new Slack root message.',
+        'Schedule a reminder that wakes the main agent and starts a new conversation.',
         'For a one-shot reminder, pass `when` as an absolute future ISO8601 timestamp with an explicit UTC offset.',
         'For a recurring reminder, pass `cron` as a standard 5-field cron expression (evaluated in Asia/Seoul).',
         'Provide exactly one of `when` or `cron`.',
@@ -89,7 +89,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
           };
         }
 
-        const targetChannel = input.channelId?.trim() || deps.channelId;
+        const targetChannel = input.channelId?.trim() || deps.channelId || 'app';
         const title = input.title?.trim() || '리마인더';
 
         if (cronExpr) {

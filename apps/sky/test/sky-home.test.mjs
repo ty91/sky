@@ -34,9 +34,6 @@ function permissions(file) {
   return lstatSync(file).mode & 0o777;
 }
 
-// Direct filesystem assertions are intentional: path ownership and permission modes are
-// load-bearing security invariants that are difficult to diagnose through daemon status alone.
-
 function withTempRoot(run) {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), 'sky-home-'));
   try {
@@ -73,6 +70,7 @@ test('SkyHome resolves every managed path from the default and overridden root',
     databaseWalFile: path.join(homeDir, '.sky', 'sky.db-wal'),
     databaseShmFile: path.join(homeDir, '.sky', 'sky.db-shm'),
     transcriptsDir: path.join(homeDir, '.sky', 'transcripts'),
+    attachmentsDir: path.join(homeDir, '.sky', 'attachments'),
     memoryCursorFile: path.join(homeDir, '.sky', 'memory-cursors.json'),
     maintenanceStateFile: path.join(homeDir, '.sky', 'maintenance-state.json'),
     workspaceDir: path.join(homeDir, '.sky', 'workspace'),
@@ -153,6 +151,7 @@ test('SkyHome prepares and repairs private managed directories and files', () =>
       home.logsDir,
       home.transcriptsDir,
       path.join(home.transcriptsDir, 'C123'),
+      home.attachmentsDir,
       home.workspaceDir,
     ]) {
       assert.equal(permissions(directory), 0o700, directory);
@@ -173,6 +172,7 @@ test('SkyHome creates its private directory contract and log files from scratch'
       home.runDir,
       home.logsDir,
       home.transcriptsDir,
+      home.attachmentsDir,
       home.workspaceDir,
     ]) {
       assert.equal(permissions(directory), 0o700, directory);

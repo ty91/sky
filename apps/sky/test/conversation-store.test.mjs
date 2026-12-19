@@ -176,7 +176,7 @@ test('conversation store keeps conversations, links, and sessions across reopen'
     systemPrompt: 'frozen prompt',
   });
   reopened.close();
-  assert.equal(schemaVersion(dbPath), '5');
+  assert.equal(schemaVersion(dbPath), '6');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -231,8 +231,19 @@ test('conversation store migrates v4 Slack threads, thread models, and scheduled
   assert.equal(store.get(scheduled.conversationId)?.model, undefined);
   store.close();
 
-  assert.equal(schemaVersion(dbPath), '5');
-  assert.deepEqual(tableNames(dbPath), ['conversation_links', 'conversation_sessions', 'conversations', 'schema_meta']);
+  assert.equal(schemaVersion(dbPath), '6');
+  assert.deepEqual(
+    tableNames(dbPath).filter((name) => name !== 'sqlite_sequence'),
+    [
+      'conversation_attachments',
+      'conversation_links',
+      'conversation_messages',
+      'conversation_sessions',
+      'conversations',
+      'host_meta',
+      'schema_meta',
+    ],
+  );
 
   const reopened = openConversationStore(dbPath, { createId: sequentialIds('duplicate') });
   assert.equal(reopened.findByLink(SLACK_THREAD)?.id, slack.id);
@@ -293,7 +304,7 @@ test('conversation store migrates v1 session_file records through v4 into conver
     agentName: 'main',
   });
   store.close();
-  assert.equal(schemaVersion(dbPath), '5');
+  assert.equal(schemaVersion(dbPath), '6');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -320,14 +331,14 @@ for (const version of ['2', '3']) {
       agentName: 'main',
     });
     store.close();
-    assert.equal(schemaVersion(dbPath), '5');
+    assert.equal(schemaVersion(dbPath), '6');
     rmSync(dir, { recursive: true, force: true });
   });
 }
 
 test('conversation store refuses an unknown future schema version', () => {
   const { dir, dbPath } = tempDatabase();
-  writeLegacyDatabase(dbPath, "INSERT INTO schema_meta (name, value) VALUES ('conversation_schema_version', '6');");
-  assert.throws(() => openConversationStore(dbPath), /Unsupported conversation schema version: 6/);
+  writeLegacyDatabase(dbPath, "INSERT INTO schema_meta (name, value) VALUES ('conversation_schema_version', '7');");
+  assert.throws(() => openConversationStore(dbPath), /Unsupported conversation schema version: 7/);
   rmSync(dir, { recursive: true, force: true });
 });
