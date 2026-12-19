@@ -105,7 +105,7 @@ sky admin --no-open
 
 Tailscale에서 직접 접속할 때는 출력된 hostname 대신 daemon host의 MagicDNS 이름이나 Tailscale IP를 사용할 수 있습니다. 예를 들어 `http://sky-mac:4815` 또는 `http://100.x.y.z:4815`를 연 뒤 같은 일회용 token을 입력합니다. 이 경로도 Sky 자체로는 TLS를 추가하지 않으며 평문 HTTP입니다.
 
-Admin gateway는 기본적으로 `0.0.0.0:4815`의 **평문 HTTP**로 LAN과 tailnet에 노출됩니다. 인터넷에 공개하지 마세요. 인증과 browser 보안 설계는 [ADR-0004](adr/0004-expose-authenticated-admin-gateway.md)에 정리되어 있습니다.
+Admin gateway는 기본적으로 `0.0.0.0:4815`의 **평문 HTTP**로 LAN과 tailnet에 노출됩니다. 인터넷에 공개하지 마세요.
 
 Agent·Connections 화면에서 설정과 credential을 변경하고 필요한 경우 재시작합니다. Credential 원문은 조회되지 않으며 keep·replace·delete로 관리합니다. 환경의 `CLAUDE_CODE_OAUTH_TOKEN`이 있으면 저장한 token보다 우선합니다. System 화면은 재시작을 지원하며 업데이트는 CLI의 `sky update`를 사용합니다. 재시작 후에는 `sky admin`으로 다시 로그인합니다.
 
@@ -139,5 +139,3 @@ Dream의 전체 summarize·knowledge operation이 `succeeded`가 된 뒤에만 S
 Slack 전달이 불가능한 동안 예약은 실행 횟수를 소모하지 않고 대기합니다. 기한이 지난 대기 상태의 일회성 예약은 연결 복구·데몬 재시작 후 실행하며, 반복 예약의 누락 회차는 건너뛰고 다음 예정 시각부터 실행합니다. 이미 실행하다 중단된 작업은 중복 실행 방지를 위해 기존 stale-running 정책으로 실패 처리합니다.
 
 실행 결과의 영속 보관과 전달만 재시도하는 기능은 아직 없으므로, 실행 후 전달 실패의 자동 재전송은 보장하지 않습니다.
-
-실행과 전달을 나눈 근거는 [ADR-0010](adr/0010-separate-agent-runtime-from-slack.md)에 있습니다.

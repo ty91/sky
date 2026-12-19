@@ -84,4 +84,3 @@ Admin은 기본적으로 `0.0.0.0:4815`의 평문 HTTP로 LAN에 노출됩니다
 | [Standalone acceptance](docs/standalone-acceptance.md) | 배포물과 실제 backend 검증 |
 | [macOS 서명](docs/macos-signing.md) | 인증서·공증 인증과 복구 |
 | [제어 API](docs/control-api.md) | Control socket과 admin API 계약 |
-| [설계 결정](docs/adr/) | 아키텍처 선택과 근거 |

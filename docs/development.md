@@ -25,7 +25,7 @@ Node.js와 pnpm은 개발과 공통 검증에, Bun은 standalone release build�
 | `scripts`, `test` | 제품 빌드·패키징·릴리스 도구와 설치·업데이트 등 제품 전체 검증 |
 | 루트 `package.json` | 전체 작업 명령, 공통 개발 도구와 제품 버전 |
 
-의존성은 사용하는 앱의 manifest에 선언합니다. pnpm workspace와 하나의 JavaScript lockfile을 사용하며, 앱 패키지는 private이고 별도 제품 버전을 갖지 않습니다. CLI·데몬·admin·desktop은 루트 제품 버전을 사용합니다. Desktop의 Rust 의존성은 자체 Cargo.lock으로 고정합니다. 분리 근거와 앱 확장 후속 작업은 [ADR-0009](adr/0009-adopt-pnpm-workspaces.md)에 정리되어 있습니다.
+의존성은 사용하는 앱의 manifest에 선언합니다. pnpm workspace와 하나의 JavaScript lockfile을 사용하며, 앱 패키지는 private이고 별도 제품 버전을 갖지 않습니다. CLI·데몬·admin·desktop은 루트 제품 버전을 사용합니다. Desktop의 Rust 의존성은 자체 Cargo.lock으로 고정합니다.
 
 Admin은 `@ty91/sky/admin-types`에서 기존 관리 인터페이스의 타입만 가져옵니다. 이 진입점은 workspace 내부의 `import type` 용도이며 데몬 구현을 브라우저에서 실행하는 경로는 제공하지 않습니다. 타입 의존성 보정은 [pnpm-workspace.yaml](../pnpm-workspace.yaml)의 `packageExtensions`에서 관리하며 타입 패키지를 루트로 끌어올리지 않습니다.
 

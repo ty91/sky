@@ -10,7 +10,7 @@
 
 같은 Sky 서명 정체성과 `com.jakdo.sky` 식별자를 유지하는 두 제품 버전을 각각 [서명·공증](macos-signing.md#로컬-배포-빌드)한다. ZIP checksum, 제품 버전, 소스 커밋, 공증 요청 ID를 보존한다. 최종 설치 위치에서 서명·stapling·Gatekeeper를 검증한 뒤 Finder로 앱을 열고 앱의 실제 등록 기능으로 서비스를 등록한다. 서명 뒤 plist·코드를 수정하거나 스모크용 다른 bundle ID로 바꾼 결과를 사용하지 않는다.
 
-[ADR-0013](adr/0013-sign-fixed-desktop-code-before-notarization.md)의 코드 배치는 다음과 같다. 이 서명 결정 자체가 TCC 귀속을 확정하지는 않는다.
+앱 번들의 코드 배치와 서명 정책은 다음과 같다. 이 서명 구성 자체가 TCC 귀속을 확정하지는 않는다.
 
 | 역할 | 앱 안의 경로 | 서명 정책 |
 | --- | --- | --- |
@@ -157,7 +157,5 @@ Mail fixture는 A의 호스트·Pi 파일·Pi Bash·Claude 파일·Claude Bash�
 | B 교체 후 | `fixed-b-desktop-preserved` |
 | B 철회 직후 | `fixed-b-desktop-revoked-current` |
 | B 철회 후 재시작 | `fixed-b-desktop-revoked-restarted` |
-
-패키징과 권한 귀속의 결정 및 남은 범위는 [ADR-0014](adr/0014-retain-app-responsibility-for-agent-file-tools.md)에 기록한다.
 
 참고: [Apple 파일 시스템 권한·responsible code](https://developer.apple.com/forums/thread/678819), [Apple FDA 진단 설명](https://developer.apple.com/forums/thread/835851).

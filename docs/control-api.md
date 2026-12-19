@@ -33,7 +33,7 @@ CLI 분리, 보관 한도, 동시 실행 제한과 재시작 시 동작은 [운�
 
 ## Admin HTTP API
 
-Admin API는 인증된 session을 요구하며 변경 요청은 same-origin과 session-bound CSRF token을 검증합니다. 인증 수명과 접속 방법은 [운영 문서](operations.md#admin-접속), cookie와 보안 설계는 [ADR-0004](adr/0004-expose-authenticated-admin-gateway.md)를 참고하세요.
+Admin API는 인증된 session을 요구하며 변경 요청은 same-origin과 session-bound CSRF token을 검증합니다. 인증 수명과 접속 방법은 [운영 문서](operations.md#admin-접속)를 참고하세요.
 
 Admin의 Agent 화면은 `GET /api/configuration`과 optimistic revision을 사용하는 `PATCH /api/configuration`으로 다음 실행 설정을 관리합니다. 저장은 현재 runtime을 부분 변경하지 않으며, 응답의 `restartRequired`가 참일 때 CSRF로 보호된 `POST /api/restart`로 graceful restart를 요청합니다. `GET /api/prompts`는 client path 입력 없이 `SOUL.md`, `AGENTS.md`, `USER.md`, `MEMORY.md`만 읽는 read-only snapshot입니다. 각 role은 entry/symlink target 상태, byte size, 수정 시각과 최대 256 KiB의 UTF-8 content를 제공하며 모든 응답은 `no-store`입니다.
 

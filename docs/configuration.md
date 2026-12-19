@@ -80,7 +80,7 @@ Sky가 만드는 directory는 `0700`, settings·secret·DB와 WAL/SHM·cursor·t
 
 대화는 Sky가 발급한 대화 ID로 식별하며, Slack 스레드는 대화에 연결된 외부 식별자입니다. 대화와 연결, backend별 세션 복원 정보는 Sky home의 `sky.db`에 저장됩니다. Backend를 바꾸어도 기존 대화의 세션 정보를 삭제하지 않으며, 이전 backend로 돌아오면 해당 backend의 세션을 복원합니다. 같은 backend에서 모델이 바뀌면 그 대화는 새 세션으로 시작합니다.
 
-Memory 입력으로 쓰는 transcript는 `transcripts/<대화 ID>/<session ID>.md`에 기록됩니다. 대화 스키마가 바뀌는 업데이트는 데몬 시작 시 DB와 transcript 디렉터리를 함께 전환하며, 전환된 Sky home은 이전 버전으로 되돌려 실행할 수 없습니다. 식별 모델과 전환 방식의 근거는 [ADR-0015](adr/0015-identify-conversations-by-sky-id.md)를 참고하세요.
+Memory 입력으로 쓰는 transcript는 `transcripts/<대화 ID>/<session ID>.md`에 기록됩니다. 대화 스키마가 바뀌는 업데이트는 데몬 시작 시 DB와 transcript 디렉터리를 함께 전환하며, 전환된 Sky home은 이전 버전으로 되돌려 실행할 수 없습니다.
 
 | 항목 | pi | claude-agent-sdk |
 | --- | --- | --- |
@@ -90,5 +90,3 @@ Memory 입력으로 쓰는 transcript는 `transcripts/<대화 ID>/<session ID>.m
 | 도구 이름 | Pi의 built-in 소문자 이름으로 매핑 | 지원하지 않는 이름을 제외하고 커스텀 도구를 `mcp__sky__<tool>`로 노출 |
 
 복원된 세션에서는 prompt loader를 다시 실행하지 않습니다. Workspace prompt를 수정해도 기존 대화의 snapshot이 자동으로 바뀌지는 않습니다.
-
-설정 쓰기와 secret 분리의 근거는 [ADR-0003](adr/0003-centralize-configuration-writes.md), 경로와 권한의 근거는 [ADR-0002](adr/0002-centralize-sky-home.md)를 참고하세요.
