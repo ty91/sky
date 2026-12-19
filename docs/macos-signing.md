@@ -188,6 +188,6 @@ SKY_MACOS_APP="$INSTALL_DIRECTORY/Sky.app" pnpm test:macos
 open "$INSTALL_DIRECTORY/Sky.app"
 ```
 
-`verify`와 스모크는 개발 checkout의 검증 도구이며 설치된 앱 자체는 Node.js·Bun·checkout을 요구하지 않는다. 배포 ZIP은 다른 Mac에서 Gatekeeper로 검사하고, 스모크는 서명된 호스트의 Bun 런타임으로 Pi native addon을 로드하며 Claude `--version`, UDS와 admin 제공을 확인한다. 모델 인증을 쓰는 실제 turn은 [backend acceptance](standalone-acceptance.md)의 별도 검증이다.
+`verify`와 스모크는 개발 checkout의 검증 도구이며 설치된 앱 자체는 Node.js·Bun·checkout을 요구하지 않는다. 배포 ZIP은 다른 Mac에서 Gatekeeper로 검사하고, 스모크는 서명된 호스트의 Bun 런타임으로 Pi native addon을 로드하며 Claude `--version`, UDS와 v1 호스트 API(`/v1/identity`) 응답을 확인한다. 모델 인증을 쓰는 실제 turn은 [backend acceptance](standalone-acceptance.md)의 별도 검증이다.
 
 서비스 등록·기동은 [SMAppService 격리 검증](macos.md#smappservice-격리-검증)을 따른다. 서명 전 고유 테스트 식별자·Sky home을 지정한 fixture를 위 `sign` 명령으로 서명할 수 있다. 이 fixture는 배포 앱 식별자와 달라 `notarize` 대상이 아니다. 실제 다운로드 앱의 서비스 등록은 기존 운영 설치와 충돌하지 않는 별도 로그인 사용자에서 확인한다. 재로그인, 실제 Pi·Claude 도구의 TCC 귀속, 두 버전 교체 후 권한 유지는 별도 검증이며 코드 서명이나 공증 성공만으로 통과했다고 간주하지 않는다.

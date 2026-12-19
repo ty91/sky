@@ -11,7 +11,7 @@ pnpm build:standalone
 pnpm test:standalone
 ```
 
-빌드는 `dist/standalone/darwin-arm64/`에 물리 실행 파일 `sky`와 `skyd` symlink를 만들고 `dist/standalone/darwin-arm64.metafile.json`에 Bun build metafile을 기록합니다. Admin asset도 실행 파일에 포함합니다.
+빌드는 `dist/standalone/darwin-arm64/`에 물리 실행 파일 `sky`와 `skyd` symlink를 만들고 `dist/standalone/darwin-arm64.metafile.json`에 Bun build metafile을 기록합니다.
 
 패키징, 설치·업데이트, 실제 backend 검증의 명령과 통과 조건은 [standalone acceptance](standalone-acceptance.md)를 기준으로 합니다. 실제 LaunchAgent 검증은 기존 Sky 서비스를 점유하지 않는 전용 test user 또는 service를 완전히 uninstall한 머신에서만 실행합니다.
 
@@ -32,7 +32,7 @@ git tag v<version>
 git push origin v<version>
 ```
 
-`Release Sky` workflow는 GitHub-hosted macOS arm64에서 CLI와 앱을 별도 job으로 빌드합니다. CLI job은 tag와 `package.json` version 일치, lint, typecheck, 전체 테스트, standalone 실행과 실제 LaunchAgent lifecycle, archive·checksum 계약을 검증합니다. macOS 앱 job은 고정 Rust·Swift 도구로 빌드·검사하고 Developer ID 서명, 격리된 내장 호스트 실행, Apple 공증·stapling·Gatekeeper 검증을 수행합니다. 인증 설정은 [CI 서명 가이드](macos-signing.md#github-actions-배포-인증)를 따릅니다.
+`Release Sky` workflow는 GitHub-hosted macOS arm64에서 CLI와 앱을 별도 job으로 빌드합니다. CLI job은 tag와 `package.json` version 일치, lint, typecheck, 전체 테스트, standalone 실행과 실제 LaunchAgent lifecycle, archive·checksum 계약을 검증합니다. macOS 앱 job은 순수 Swift 패키지(`apple/SkyKit`)와 `apps/macos`를 빌드·검사하고 Developer ID 서명, 격리된 내장 호스트 실행, Apple 공증·stapling·Gatekeeper 검증을 수행합니다. 인증 설정은 [CI 서명 가이드](macos-signing.md#github-actions-배포-인증)를 따릅니다.
 
 두 job이 모두 성공하면 checksum을 재검증하고 다음 네 파일을 하나의 GitHub Release에 발행합니다.
 

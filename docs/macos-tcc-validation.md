@@ -23,7 +23,7 @@
 
 ## 로컬 검증 경로 활성화
 
-호스트는 시작 시 Sky home의 `tcc-validation.json`이 있을 때만 사용자 전용 UDS에 `POST /validation/tcc`를 추가한다. 파일은 현재 사용자 소유의 일반 파일, 권한 `0600`, 최대 8192바이트여야 한다. symlink나 잘못된 설정은 검증 기능만 비활성화하고 호스트 로그에 오류를 남긴다. 브라우저 admin과 원격 HTTP에는 이 경로가 없다. 사용 후 파일을 삭제하고 호스트를 재시작한다.
+호스트는 시작 시 Sky home의 `tcc-validation.json`이 있을 때만 사용자 전용 UDS에 `POST /validation/tcc`를 추가한다. 파일은 현재 사용자 소유의 일반 파일, 권한 `0600`, 최대 8192바이트여야 한다. symlink나 잘못된 설정은 검증 기능만 비활성화하고 호스트 로그에 오류를 남긴다. 원격 v1 호스트 HTTP/WebSocket API에는 이 경로가 없다. 사용 후 파일을 삭제하고 호스트를 재시작한다.
 
 격리 계정에서 비민감 테스트 데이터를 준비하고 실제 절대 경로를 등록한다. 아래 `skytest`는 실제 계정 이름으로 바꾼다. 각 디렉터리의 마지막 이름은 `sky-tcc-validation`이어야 한다. 기존 개인 데이터나 symlink를 fixture로 쓰지 않는다.
 
@@ -41,7 +41,7 @@
 
 각 `input.txt`에는 서로 다른 임의 문자열 한 줄을 넣는다. 기대 문자열은 관찰자가 별도로 보관하며 요청·모델 프롬프트에 넣지 않는다. 읽기 결과와 이를 비교한다. 쓰기는 실행별 `output-<id>.txt`를 만들며 실제 내용이 응답의 `expectedContent`와 정확히 같은지 따로 확인한다.
 
-모델·credential은 호스트의 기존 설정을 사용한다. Slack 연결은 필요 없다. Pi와 Claude를 차례로 설정하고 각 backend에 사용 가능한 모델을 지정한다. 토큰은 명령행·결과 JSON·스크린샷·이슈에 넣지 않는다. fixture 이외의 개인 데이터는 VM에 옮기지 않는다.
+모델·credential은 호스트의 기존 설정을 사용한다. Pi와 Claude를 차례로 설정하고 각 backend에 사용 가능한 모델을 지정한다. 토큰은 명령행·결과 JSON·스크린샷·이슈에 넣지 않는다. fixture 이외의 개인 데이터는 VM에 옮기지 않는다.
 
 ## 요청과 증거
 
@@ -71,7 +71,7 @@ curl --fail-with-body --max-time 200 \
 
 응답은 실행 ID·시각, 호스트 PID·PPID·실행 파일·OS kernel release, backend·모델·Claude 경로, 실제 대상 파일, 직접 I/O 결과·오류 코드, Pi 세션 파일 경로를 포함한다. `evidence`에는 Pi의 실제 `tool_execution_start`·`tool_execution_end` 또는 Claude의 실제 `tool_use`·`tool_result`를 담는다.
 
-`turn-completed`는 모델 턴의 종료만 뜻한다. 도구 호출과 결과가 없거나 `truncated`가 참이면 통과를 판정할 수 없다. `attribution`은 항상 `unverified`다. 시스템 진단과 대조해야 Sky 귀속을 확정할 수 있다. 증거는 최대 64개 이벤트·256KiB로 제한한다. 설정된 Slack·Claude 토큰은 가리지만 임의의 개인 데이터 전체를 자동 익명화하는 기능은 아니다.
+`turn-completed`는 모델 턴의 종료만 뜻한다. 도구 호출과 결과가 없거나 `truncated`가 참이면 통과를 판정할 수 없다. `attribution`은 항상 `unverified`다. 시스템 진단과 대조해야 Sky 귀속을 확정할 수 있다. 증거는 최대 64개 이벤트·256KiB로 제한한다. 설정된 Claude 토큰은 가리지만 임의의 개인 데이터 전체를 자동 익명화하는 기능은 아니다.
 
 동시에 VM에서 다음을 수집한다. 전체 프로세스 인자·환경에는 credential이 있을 수 있으므로 수집하지 않는다.
 

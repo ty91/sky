@@ -4,10 +4,6 @@ dist/
 .DS_Store
 *.log
 /target/
-apple/SkyCoreFFI/Artifacts/
-apple/SkyCoreFFI/Sources/SkyCoreFFI/sky_ffi.swift
-apple/SkyHostMacOSFFI/Artifacts/
-apple/SkyHostMacOSFFI/Sources/SkyHostMacOSFFI/sky_host_macos.swift
 apple/**/.build/
 apps/**/.build/
 **/xcuserdata/

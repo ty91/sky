@@ -102,9 +102,6 @@ jobs:
         if: github.event_name == 'push'
         run: pnpm release:check-tag
 
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-
       - name: Prepare temporary signing keychain
         env:
           SKY_SIGNING_KEYCHAIN: ${{ runner.temp }}/sky-signing.keychain-db
@@ -138,8 +135,8 @@ jobs:
       - name: Build, sign and notarize macOS app
         run: node scripts/release-macos.mjs release
 
-      - name: Check Rust and Apple packages
-        run: pnpm check:rust && pnpm check:apple
+      - name: Check Apple packages
+        run: pnpm check:apple
 
       - uses: actions/upload-artifact@v4
         with:

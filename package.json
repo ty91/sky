@@ -1,7 +1,7 @@
 {
   "name": "@ty91/sky-workspace",
   "version": "0.2.16",
-  "description": "Standalone personal AI host and native client daemon",
+  "description": "Standalone personal AI host and native Apple apps",
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter @ty91/sky dev",
@@ -24,12 +24,10 @@
     "release:check-tag": "node scripts/verify-release-tag.mjs",
     "test:standalone:install": "node --test test/standalone-install.smoke.mjs",
     "test:standalone:update": "node --test test/standalone-update.smoke.mjs",
-    "build:ffi": "node scripts/build-apple-ffi.mjs",
     "build:ios": "node scripts/build-ios.mjs",
     "build:macos": "node scripts/build-macos.mjs",
     "test:macos": "node --test test/macos-bundle.smoke.mjs",
-    "check:rust": "cargo fmt --all -- --check && cargo test --workspace --locked && cargo clippy --workspace --all-targets --locked -- -D warnings",
-    "check:apple": "swift test --package-path apple/SkyKit && swift test --package-path apple/SkyHostMacOSFFI"
+    "check:apple": "swift test --package-path apple/SkyKit"
   },
   "engines": {
     "node": ">=24.16.0 <25"

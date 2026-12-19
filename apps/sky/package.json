@@ -2,7 +2,7 @@
   "type": "module",
   "name": "@ty91/sky",
   "private": true,
-  "description": "Standalone personal AI host and daemon",
+  "description": "Standalone personal AI host and CLI",
   "scripts": {
     "dev": "tsx src/bot.ts",
     "clean": "node --eval \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",

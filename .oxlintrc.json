@@ -8,7 +8,6 @@
     "node_modules/**",
     ".env*",
     "target/**",
-    "crates/**",
     "apple/**",
     "apps/macos/**",
     "apps/ios/**"

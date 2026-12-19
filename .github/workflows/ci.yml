@@ -33,24 +33,6 @@ jobs:
       - name: Test
         run: pnpm test
 
-  rust-core-linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-
-      - name: Check sky-core formatting
-        run: cargo fmt --all -- --check
-
-      - name: Test sky-core
-        run: cargo test -p sky-core --locked
-
-      - name: Clippy sky-core
-        run: cargo clippy -p sky-core --all-targets --locked -- -D warnings
-
   apple-native:
     runs-on: macos-15
     timeout-minutes: 45
@@ -61,23 +43,14 @@ jobs:
       - name: Verify macOS arm64 runner
         run: test "$(uname -m)" = arm64
 
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Check Rust workspace
-        run: pnpm check:rust
-
-      - name: Build Apple FFI XCFrameworks
-        run: pnpm build:ffi
 
       - name: Check Apple Swift packages
         run: pnpm check:apple
 
       - name: Build iOS simulator app
-        run: node scripts/build-ios.mjs --skip-ffi
+        run: node scripts/build-ios.mjs
 
       - name: Build macOS app binary
         env:

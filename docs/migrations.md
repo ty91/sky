@@ -2,7 +2,38 @@
 
 [README](../README.md) · [설치](../README.md#설치와-초기-설정) · [운영](operations.md)
 
-이 문서는 Homebrew v0.2.3 설치 또는 외부 cron으로 memory·dream을 실행하던 기존 환경에만 적용됩니다. 새 설치에는 필요하지 않습니다. 설치 스크립트와 `sky update`는 crontab을 읽거나 변경하지 않습니다.
+이 문서는 이전 Slack DM 대화 이력을 가져오거나, Homebrew v0.2.3 설치 또는 외부 cron으로 memory·dream을 실행하던 기존 환경을 전환할 때 적용합니다. 새 설치에는 필요하지 않습니다. 설치 스크립트와 `sky update`는 crontab을 읽거나 변경하지 않습니다.
+
+## 기존 Slack DM 대화 마이그레이션
+
+### 1. 자동 transcript 백필과 설정 호환
+
+`skyd`는 시작할 때 `sky.db` 대화 저장소를 준비하면서 기존 Sky home의 `transcripts/` 파일에서 누락된 대화와 메시지를 자동으로 백필합니다. 별도 조작 없이 기존 대화 기록이 네이티브 앱의 대화 목록에 표시됩니다.
+
+- 기존 `settings.json`에 `slack` 항목이 남아 있어도 설정 로더가 이를 무시하고 나머지 backend·model·workspace 설정을 정상적으로 불러옵니다.
+- 기존 `secrets.json`에 저장된 `slack.botToken`은 유지되며, 아래 일회성 Slack DM 가져오기 명령에서 토큰 소스로 재사용할 수 있습니다.
+
+### 2. 일회성 Slack DM 스레드 가져오기 (`sky import-slack-dm`)
+
+로컬 transcript에 없는 과거 Slack DM 스레드와 답글까지 모두 `sky.db`로 가져오려면 호스트에서 `sky import-slack-dm`을 실행합니다.
+
+```bash
+sky import-slack-dm
+```
+
+토큰은 다음 우선순위로 해석합니다.
+
+1. `--token <xoxb-...>` 옵션
+2. `SLACK_BOT_TOKEN` 환경변수
+3. Sky home `secrets.json`에 저장된 기존 `slack.botToken`
+
+DM 외에 공개·비공개 채널 스레드까지 함께 가져오려면 `--include-channels` 옵션을 추가합니다.
+
+```bash
+sky import-slack-dm --token "$SLACK_BOT_TOKEN" --include-channels
+```
+
+명령은 중복 대화·메시지를 건너뛰므로 안전하게 다시 실행할 수 있으며, 가져온 대화는 `source: "slack_dm"`으로 저장되어 네이티브 macOS·iOS 앱에서 바로 조회하고 이어서 대화할 수 있습니다.
 
 ## v0.2.3 Homebrew 설치에서 마이그레이션
 
@@ -27,45 +58,21 @@ test "$(stat -f '%d:%i' "$sky_home")" = "$sky_home_identity"
 
 ## 외부 cron에서 내장 스케줄러로 전환
 
-아래 memory·dream 절차는 두 기능을 순차적으로 도입하던 당시의 전환 및 rollback 절차입니다. Memory만 지원하는 중간 build로 전환할 때만 첫 절차에서 dream cron을 남깁니다. 두 기능을 모두 내장한 현재 build로 바로 전환한다면 daemon을 중지한 상태에서 Sky memory·dream cron 항목을 모두 백업·제거한 후 시작하고, 아래 두 절차의 실행 결과를 모두 검증합니다. 다른 cron 항목은 보존합니다.
+현재 `skyd`는 memory(`*/5 * * * *`, `Asia/Seoul`)와 dream(`0 2 * * *`, `Asia/Seoul`) 스케줄러를 모두 내장하고 있습니다. 외부 crontab에서 `sky memory` 또는 `sky dream`을 실행하던 환경이라면 데몬을 중지한 상태에서 Sky cron 항목을 백업·제거한 뒤 데몬을 시작합니다. 다른 cron 항목은 보존합니다. 외부 cron과 내장 스케줄러가 같은 작업을 동시에 실행하면 안 됩니다.
 
-현재 build에서 rollback할 때는 daemon을 먼저 멈추고, 복원할 cron 작업을 내장하지 않은 이전 build와 그에 맞는 cron 항목을 함께 복원합니다. 외부 cron과 같은 작업의 내장 스케줄러를 동시에 실행하지 않습니다.
+### 전환 절차
 
-### Memory 전환
+1. `sky stop`으로 데몬을 멈춘 상태에서 `crontab -l`을 확인하고 전체 crontab을 mode `0600`인 별도 파일에 백업합니다.
+2. `crontab -e`에서 `sky memory`와 `sky dream` 항목만 제거합니다. 다른 사용자 cron 항목은 변경하지 않습니다.
+3. `crontab -l`에 Sky maintenance 항목이 남아 있지 않은지 확인한 뒤 `sky start`로 데몬을 시작합니다.
+4. 다음 5분 occurrence와 30초 tick 안에 `sky logs --json --follow`에서 `Scheduled memory operation submitted.` 레코드와 `operationId`를 확인하고, `sky operation watch <operation-id>`로 `succeeded` 완료를 검증합니다.
+5. 첫 30초 tick 뒤 `maintenance-state.json`이 사용자 소유 regular file(`0600`)로 생성되고, 누락된 due date가 있으면 `Scheduled dream operation submitted.`와 `Dream maintenance watermark advanced.` 로그가 기록되는지 확인합니다.
 
-기존 사용자 crontab의 `sky memory`에서 내장 ticker로 전환할 때는 두 실행 경로가 겹치지 않도록 다음 순서를 지킵니다.
+### Rollback 절차
 
-1. ticker가 포함된 새 build를 아직 시작하지 않은 상태에서 `crontab -l`로 현재 memory와 dream entry를 확인하고 별도 private 파일에 백업합니다.
-2. 새 build를 처음 시작하기 직전에 `crontab -e`를 열어 `sky memory`를 호출하는 entry 한 줄만 제거합니다. `sky dream` entry와 다른 모든 entry는 그대로 둡니다.
-3. `crontab -l`에서 memory entry가 사라지고 dream entry가 남아 있는지 다시 확인합니다.
-4. 새 build를 설치하고 `skyd`를 시작합니다. cron의 memory entry를 제거하기 전에 ticker build를 먼저 시작하면 안 됩니다.
-5. 다음 5분 occurrence와 30초 tick을 기다리면서 `sky logs --json --follow`에서 scope가 `maintenance`이고 message가 `Scheduled memory operation submitted.`인 record의 `operationId`를 확인합니다.
-6. 같은 ID를 `sky operation status <operation-id> --json` 또는 `sky operation watch <operation-id>`로 조회해 `succeeded`가 된 것을 확인한 뒤 cutover를 완료합니다. 제출 record와 같은 `operationId`의 `memory operation succeeded.` structured log도 같은 증거로 사용할 수 있습니다.
+내장 스케줄러 실행을 검증하지 못했다면 다음 순서로 되돌립니다.
 
-첫 내부 실행을 검증하지 못했다면 다음 순서로 rollback합니다.
-
-1. `sky stop`으로 ticker가 포함된 daemon을 먼저 멈추고 종료를 확인합니다.
-2. `crontab -e`에서 백업해 둔 memory entry 한 줄만 복원합니다. 전체 crontab을 백업본으로 덮어쓰거나 dream entry를 변경하지 않습니다.
-3. `crontab -l`에서 memory와 dream entry가 각각 한 번씩만 존재하는지 확인합니다.
-4. daemon이 필요하면 ticker가 없는 이전 build를 복원한 뒤 시작합니다. ticker build를 다시 시작하려면 memory cron entry를 먼저 제거하고 위 cutover를 처음부터 반복합니다.
-
-### Dream 전환
-
-Dream ticker를 처음 활성화할 때는 TY-57 cutover가 끝나 사용자 crontab에 memory entry는 없고 dream entry만 한 번 남아 있는 상태에서 시작합니다. 설치와 `sky update`는 crontab을 읽거나 변경하지 않으므로 이 전환은 명시적인 수동 작업입니다.
-
-1. dream ticker가 포함된 새 build를 아직 시작하지 않은 상태에서 `crontab -l`로 memory entry가 없고 dream entry가 정확히 한 번 있는지 확인합니다. 전체 crontab을 mode `0600`인 private 파일에 백업합니다.
-2. 새 build를 처음 활성화하기 직전에 `crontab -e`를 열어 Sky의 `dream` entry 한 줄만 제거합니다. 다른 사용자 entry는 변경하지 않습니다.
-3. `crontab -l`을 다시 읽어 Sky memory/dream entry가 모두 없고 다른 entry가 보존되었는지 확인합니다.
-4. 새 build를 설치하고 `skyd`를 시작합니다. dream cron entry를 제거하기 전에 ticker build를 시작하면 안 됩니다.
-5. 첫 30초 tick 뒤 `maintenance-state.json`이 생기고 가장 최근 existing due daily episode를 한 번만 bootstrap했는지 확인합니다. Watermark보다 최신인 due date가 있으면 `sky logs --json --follow`의 `Scheduled dream operation submitted.` record에서 `targetDate`와 `operationId`를 기록합니다. 이미 최신 due date까지 bootstrap되었다면 다음 KST 02:00 occurrence를 기다리며 state를 인위적으로 변경하지 않습니다.
-6. operation이 제출되면 `sky operation watch <operation-id> --json` 또는 `sky operation status <operation-id> --json`으로 전체 operation이 `succeeded`가 되었는지 확인합니다. 이어 같은 `operationId`와 `targetDate`를 가진 `Dream maintenance watermark advanced.` record를 확인합니다.
-7. 누락일이 여러 개면 각 날짜가 오래된 순서로 제출되고 성공한 날짜만 watermark를 전진시키는지 반복 확인합니다. 다음 5분 occurrence에서는 `Scheduled memory operation submitted.`도 계속 나타나야 합니다.
-8. `maintenance-state.json`이 현재 사용자 소유 regular file이고 mode `0600`인지 확인하고, `crontab -l`에 Sky maintenance entry가 없는 상태를 최종 기록합니다.
-
-내부 dream 실행이나 watermark를 검증하지 못했다면 다음 순서로 rollback합니다.
-
-1. `sky stop`으로 dream ticker build를 먼저 멈추고 daemon 종료를 확인합니다.
-2. ticker가 없는 이전 build를 복원하되 아직 daemon을 시작하지 않습니다.
-3. `crontab -e`에서 백업한 Sky dream entry 한 줄만 복원합니다. 전체 crontab을 백업본으로 덮어쓰지 않습니다.
-4. `crontab -l`에서 memory entry는 없고 dream entry가 정확히 한 번인지 확인한 뒤 이전 daemon을 시작합니다.
-5. ticker build를 다시 활성화하려면 외부 dream entry를 먼저 제거하고 cutover 절차를 처음부터 반복합니다. 외부 cron과 내장 ticker를 동시에 실행하지 않습니다.
+1. `sky stop`으로 데몬을 멈추고 종료를 확인합니다.
+2. 내장 스케줄러가 없는 이전 빌드를 복원하되 아직 데몬을 시작하지 않습니다.
+3. `crontab -e`에서 백업해 둔 Sky maintenance 항목만 복원합니다.
+4. `crontab -l`을 확인한 뒤 이전 데몬을 시작합니다.
