@@ -1,0 +1,750 @@
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import type { SecretName, SettingsPatch } from '../configuration.js';
+import type { HostEvent, HostEventBus } from '../conversation/events.js';
+import { RuntimeDrainingError, type ConversationService } from '../conversation/service.js';
+import { UnknownConversationError } from '../conversation/store.js';
+import type { ConversationPatch, ConversationSource } from '../conversation/types.js';
+import { ControlError, type DaemonControl } from './control.js';
+import type { HostAuthStore } from './host-auth.js';
+import {
+  HOST_PROTOCOL_VERSION,
+  groupAttachmentsByMessageId,
+  serializeChatMessage,
+  serializeChatMessages,
+  serializeHostEvent,
+  toActiveTurnSummary,
+  type HostIdentity,
+  type PairedDevice,
+  type ShellConversationItem,
+} from './host-types.js';
+
+const SHELL_EVENT_TYPES = new Set<HostEvent['type']>([
+  'conversation_upserted',
+  'conversation_deleted',
+  'turn_started',
+  'turn_completed',
+  'turn_interrupted',
+  'turn_failed',
+  'scheduler_updated',
+]);
+
+const THREAD_EVENT_TYPES = new Set<HostEvent['type']>([
+  'message_created',
+  'message_updated',
+  'turn_started',
+  'text_delta',
+  'tool_activity',
+  'turn_completed',
+  'turn_interrupted',
+  'turn_failed',
+]);
+
+type ClientState = {
+  ws: WebSocket;
+  device: PairedDevice;
+  subscribedShell: boolean;
+  subscribedThreads: Set<string>;
+  logsAbort: AbortController | null;
+};
+
+type CommandErrorPayload = {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+};
+
+export type HostWebSocketHandlerOptions = {
+  hostAuth: HostAuthStore;
+  control: DaemonControl;
+  eventBus: HostEventBus;
+  getHostIdentity: () => HostIdentity;
+  getConversationService: () => ConversationService | undefined;
+};
+
+export type HostWebSocketHandler = {
+  handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void;
+  disconnectDevice(deviceId: string): void;
+  close(): Promise<void>;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function extractBearerHeader(request: IncomingMessage): string | undefined {
+  const header = request.headers.authorization;
+  if (typeof header !== 'string') return undefined;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || undefined;
+}
+
+function writeUpgradeRejection(
+  socket: Duplex,
+  statusCode: number,
+  statusText: string,
+  errorCode: string,
+): void {
+  const body = JSON.stringify({ error: { code: errorCode } });
+  socket.write(
+    `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
+      'Content-Type: application/json; charset=utf-8\r\n' +
+      `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+      'Connection: close\r\n\r\n' +
+      body,
+  );
+  socket.destroy();
+}
+
+function sendJson(ws: WebSocket, payload: unknown): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify(payload));
+}
+
+function parseOptionalString(value: unknown, fieldName: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    throw new ControlError('invalid_request', { field: fieldName });
+  }
+  return value;
+}
+
+function parseRequiredString(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ControlError('invalid_request', { field: fieldName });
+  }
+  return value;
+}
+
+function parseOptionalNullableString(value: unknown, fieldName: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') {
+    throw new ControlError('invalid_request', { field: fieldName });
+  }
+  return value;
+}
+
+function parseOptionalNonNegativeInt(value: unknown, fieldName: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new ControlError('invalid_request', { field: fieldName });
+  }
+  return value;
+}
+
+function parseOptionalSource(value: unknown): ConversationSource | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'app' || value === 'slack_dm' || value === 'scheduled') {
+    return value;
+  }
+  throw new ControlError('invalid_request', { field: 'source' });
+}
+
+function toCommandError(error: unknown): CommandErrorPayload {
+  if (error instanceof ControlError) {
+    return {
+      code: error.code,
+      message: error.message,
+      ...(Object.keys(error.details).length > 0 ? { details: error.details } : {}),
+    };
+  }
+  if (error instanceof UnknownConversationError) {
+    return {
+      code: 'conversation_not_found',
+      message: error.message,
+    };
+  }
+  if (error instanceof RuntimeDrainingError) {
+    return {
+      code: 'runtime_draining',
+      message: error.message,
+    };
+  }
+  if (error instanceof Error) {
+    return {
+      code: 'internal_error',
+      message: error.message,
+    };
+  }
+  return {
+    code: 'internal_error',
+    message: String(error),
+  };
+}
+
+function rawDataToString(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
+function stopLogsSubscription(client: ClientState): void {
+  if (client.logsAbort) {
+    client.logsAbort.abort();
+    client.logsAbort = null;
+  }
+}
+
+export function createHostWebSocketHandler(
+  options: HostWebSocketHandlerOptions,
+): HostWebSocketHandler {
+  const { hostAuth, control, eventBus, getHostIdentity, getConversationService } = options;
+  const wss = new WebSocketServer({ noServer: true });
+  const clients = new Map<WebSocket, ClientState>();
+  let closed = false;
+
+  const requireConversationService = (): ConversationService => {
+    const service = getConversationService();
+    if (!service) {
+      throw new ControlError('runtime_unavailable');
+    }
+    return service;
+  };
+
+  const cleanupClient = (ws: WebSocket): void => {
+    const client = clients.get(ws);
+    if (!client) return;
+    stopLogsSubscription(client);
+    clients.delete(ws);
+  };
+
+  const disconnectDevice = (deviceId: string): void => {
+    for (const [ws, client] of Array.from(clients.entries())) {
+      if (client.device.id !== deviceId) continue;
+      cleanupClient(ws);
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(4001, 'device_revoked');
+      }
+    }
+  };
+
+  const unsubscribeEventBus = eventBus.subscribe((event) => {
+    if (clients.size === 0) return;
+    const service = getConversationService();
+    const serialized = serializeHostEvent(event, {
+      listAttachmentsForMessage: (messageId) =>
+        service ? service.listAttachmentsForMessage(messageId) : [],
+      getActiveTurn: (conversationId) => service?.getActiveTurn(conversationId),
+    });
+
+    const isShellEvent = SHELL_EVENT_TYPES.has(event.type);
+    const isThreadEvent = THREAD_EVENT_TYPES.has(event.type);
+    const threadConversationId =
+      isThreadEvent && 'conversationId' in event ? event.conversationId : undefined;
+
+    for (const client of clients.values()) {
+      if (client.ws.readyState !== WebSocket.OPEN) continue;
+      if (isShellEvent && client.subscribedShell) {
+        sendJson(client.ws, { type: 'shell_event', event: serialized });
+      }
+      if (
+        threadConversationId !== undefined &&
+        client.subscribedThreads.has(threadConversationId)
+      ) {
+        sendJson(client.ws, {
+          type: 'thread_event',
+          conversationId: threadConversationId,
+          event: serialized,
+        });
+      }
+    }
+  });
+
+  const handleSubscribeShell = async (
+    client: ClientState,
+    frame: Record<string, unknown>,
+  ): Promise<void> => {
+    client.subscribedShell = true;
+    const service = getConversationService();
+    const includeArchived = frame.includeArchived === true;
+    const conversations: ShellConversationItem[] = service
+      ? service.listConversations({ includeArchived }).map((conversation) => {
+          const activeTurn = toActiveTurnSummary(service.getActiveTurn(conversation.id));
+          return activeTurn ? { ...conversation, activeTurn } : { ...conversation };
+        })
+      : [];
+    const status = await control.execute({ type: 'status' });
+    let scheduledJobs: unknown[] = [];
+    try {
+      const snapshot = await control.execute({ type: 'scheduler.jobs.list' });
+      scheduledJobs = snapshot.jobs;
+    } catch (error) {
+      if (!(error instanceof ControlError && error.code === 'runtime_unavailable')) {
+        throw error;
+      }
+    }
+    sendJson(client.ws, {
+      type: 'shell_snapshot',
+      latestSeq: service ? service.latestSeq() : 0,
+      conversations,
+      status,
+      scheduledJobs,
+    });
+  };
+
+  const handleSubscribeThread = (client: ClientState, frame: Record<string, unknown>): void => {
+    const conversationId = parseRequiredString(frame.conversationId, 'conversationId');
+    const afterSeq = parseOptionalNonNegativeInt(frame.afterSeq, 'afterSeq');
+    const limit = parseOptionalNonNegativeInt(frame.limit, 'limit');
+    const service = requireConversationService();
+    if (!service.getConversation(conversationId)) {
+      throw new UnknownConversationError(conversationId);
+    }
+    client.subscribedThreads.add(conversationId);
+    const page = service.listMessages(conversationId, {
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    const attachmentsByMessageId = groupAttachmentsByMessageId(
+      service.listAttachmentsForConversation(conversationId),
+    );
+    const messages = serializeChatMessages(page.messages, attachmentsByMessageId);
+    const activeTurn = service.getActiveTurn(conversationId) ?? null;
+    sendJson(client.ws, {
+      type: 'thread_snapshot',
+      conversationId,
+      messages,
+      hasMore: page.hasMore,
+      oldestSeq: page.oldestSeq,
+      latestSeq: page.latestSeq,
+      activeTurn,
+    });
+  };
+
+  const handleSubscribeLogs = async (
+    client: ClientState,
+    frame: Record<string, unknown>,
+  ): Promise<void> => {
+    stopLogsSubscription(client);
+    const cursor = parseOptionalString(frame.cursor, 'cursor');
+    let expired = false;
+    let history;
+    try {
+      history = await control.execute({ type: 'logs.history', cursor });
+    } catch (error) {
+      if (cursor !== undefined && error instanceof ControlError && error.code === 'log_cursor_expired') {
+        expired = true;
+        history = await control.execute({ type: 'logs.history' });
+      } else {
+        throw error;
+      }
+    }
+
+    sendJson(client.ws, {
+      type: 'logs_snapshot',
+      records: history.records,
+      nextCursor: history.nextCursor,
+      expired,
+    });
+
+    if (client.ws.readyState !== WebSocket.OPEN) return;
+
+    const abortController = new AbortController();
+    client.logsAbort = abortController;
+    const seenCursors = new Set(history.records.map((record) => record.cursor));
+
+    let stream;
+    try {
+      stream = control.subscribe({
+        type: 'logs.stream',
+        cursor: history.nextCursor ?? undefined,
+        signal: abortController.signal,
+      });
+    } catch (error) {
+      if (error instanceof ControlError && error.code === 'log_cursor_expired') {
+        stream = control.subscribe({
+          type: 'logs.stream',
+          signal: abortController.signal,
+        });
+      } else {
+        throw error;
+      }
+    }
+
+    void (async () => {
+      try {
+        for await (const record of stream) {
+          if (abortController.signal.aborted || client.ws.readyState !== WebSocket.OPEN) break;
+          if (seenCursors.has(record.cursor)) continue;
+          sendJson(client.ws, { type: 'log_record', record });
+        }
+      } catch {
+      } finally {
+        if (client.logsAbort === abortController) {
+          client.logsAbort = null;
+        }
+      }
+    })();
+  };
+
+  const executeCommand = async (
+    command: string,
+    payload: Record<string, unknown>,
+  ): Promise<unknown> => {
+    switch (command) {
+      case 'create_conversation': {
+        const service = requireConversationService();
+        const title = parseOptionalString(payload.title, 'title');
+        const model = parseOptionalString(payload.model, 'model');
+        const source = parseOptionalSource(payload.source);
+        return service.createConversation({
+          ...(title !== undefined ? { title } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(source !== undefined ? { source } : {}),
+        });
+      }
+
+      case 'send_message': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const text = typeof payload.text === 'string' ? payload.text : undefined;
+        if (text === undefined) {
+          throw new ControlError('invalid_request', { field: 'text' });
+        }
+        const commandId = parseOptionalString(payload.commandId, 'commandId');
+        let attachmentIds: string[] | undefined;
+        if (payload.attachmentIds !== undefined) {
+          if (
+            !Array.isArray(payload.attachmentIds) ||
+            payload.attachmentIds.some((entry) => typeof entry !== 'string' || !entry.trim())
+          ) {
+            throw new ControlError('invalid_request', { field: 'attachmentIds' });
+          }
+          attachmentIds = payload.attachmentIds as string[];
+        }
+        if (!text.trim() && (!attachmentIds || attachmentIds.length === 0)) {
+          throw new ControlError('invalid_request', { field: 'text' });
+        }
+        const sent = service.sendMessage({
+          conversationId,
+          text,
+          ...(commandId !== undefined ? { commandId } : {}),
+          ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+        });
+        const userMessage = serializeChatMessage(
+          sent.userMessage,
+          service.listAttachmentsForMessage(sent.userMessage.id),
+        );
+        if (sent.deduplicated) {
+          return {
+            deduplicated: true,
+            userMessage,
+            ...(sent.turnId !== undefined ? { turnId: sent.turnId } : {}),
+          };
+        }
+        void sent.done.catch(() => undefined);
+        return {
+          deduplicated: false,
+          userMessage,
+          assistantMessageId: sent.assistantMessageId,
+          turnId: sent.turnId,
+        };
+      }
+
+      case 'abort_turn': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const aborted = await service.abortTurn(conversationId);
+        return { aborted };
+      }
+
+      case 'update_conversation': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const patch: ConversationPatch = {};
+        const title = parseOptionalNullableString(payload.title, 'title');
+        if (title !== undefined) patch.title = title;
+        const model = parseOptionalNullableString(payload.model, 'model');
+        if (model !== undefined) patch.model = model;
+        if (payload.archived !== undefined) {
+          if (typeof payload.archived !== 'boolean') {
+            throw new ControlError('invalid_request', { field: 'archived' });
+          }
+          patch.archivedAt = payload.archived ? Date.now() : null;
+        }
+        return service.updateConversation(conversationId, patch);
+      }
+
+      case 'delete_conversation': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const deleted = await service.deleteConversation(conversationId);
+        return { deleted };
+      }
+
+      case 'mark_read': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const seq = parseOptionalNonNegativeInt(payload.seq, 'seq');
+        if (seq === undefined) {
+          throw new ControlError('invalid_request', { field: 'seq' });
+        }
+        service.markRead(conversationId, seq);
+        return { conversationId, seq };
+      }
+
+      case 'get_status':
+        return control.execute({ type: 'status' });
+
+      case 'get_configuration':
+        return control.execute({ type: 'configuration.get' });
+
+      case 'patch_configuration': {
+        if (
+          typeof payload.expectedRevision !== 'number' ||
+          !isRecord(payload.patch)
+        ) {
+          throw new ControlError('invalid_request');
+        }
+        return control.execute({
+          type: 'configuration.patch',
+          body: {
+            expectedRevision: payload.expectedRevision,
+            patch: payload.patch as SettingsPatch,
+          },
+        });
+      }
+
+      case 'set_secret': {
+        const name = parseRequiredString(payload.name, 'name') as SecretName;
+        const value = parseOptionalString(payload.value, 'value');
+        if (value === undefined) {
+          throw new ControlError('invalid_request', { field: 'value' });
+        }
+        return control.execute({
+          type: 'secret.put',
+          name,
+          body: { value },
+        });
+      }
+
+      case 'delete_secret': {
+        const name = parseRequiredString(payload.name, 'name') as SecretName;
+        return control.execute({
+          type: 'secret.delete',
+          name,
+        });
+      }
+
+      case 'get_prompts':
+        return control.execute({ type: 'workspace.prompts.get' });
+
+      case 'get_diagnostics':
+        return control.execute({ type: 'diagnostics' });
+
+      case 'list_scheduled_jobs':
+        return control.execute({ type: 'scheduler.jobs.list' });
+
+      case 'cancel_scheduled_job': {
+        const jobId = parseRequiredString(payload.jobId, 'jobId');
+        const result = await control.execute({ type: 'scheduler.job.cancel', jobId });
+        eventBus.publish({ type: 'scheduler_updated' });
+        return result;
+      }
+
+      case 'list_devices':
+        return control.execute({ type: 'host.devices.list' });
+
+      case 'revoke_device': {
+        const deviceId = parseRequiredString(payload.deviceId, 'deviceId');
+        const result = await control.execute({ type: 'host.devices.revoke', deviceId });
+        if (result.revoked) {
+          disconnectDevice(deviceId);
+        }
+        return result;
+      }
+
+      case 'create_pairing_code': {
+        const label = parseOptionalString(payload.label, 'label');
+        return control.execute({
+          type: 'host.pairing.create',
+          ...(label !== undefined ? { label } : {}),
+        });
+      }
+
+      case 'request_restart':
+        return control.execute({ type: 'restart' });
+
+      case 'get_logs': {
+        const cursor = parseOptionalString(payload.cursor, 'cursor');
+        const limit = parseOptionalNonNegativeInt(payload.limit, 'limit');
+        return control.execute({
+          type: 'logs.history',
+          ...(cursor !== undefined ? { cursor } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      }
+
+      default:
+        throw new ControlError('unknown_command', { command });
+    }
+  };
+
+  const handleFrame = async (client: ClientState, raw: RawData): Promise<void> => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawDataToString(raw));
+    } catch {
+      sendJson(client.ws, {
+        type: 'error',
+        error: { code: 'invalid_frame', message: 'Invalid JSON frame.' },
+      });
+      return;
+    }
+    if (!isRecord(parsed) || typeof parsed.type !== 'string') {
+      sendJson(client.ws, {
+        type: 'error',
+        error: { code: 'invalid_frame', message: 'Frame must be an object with a string type.' },
+      });
+      return;
+    }
+
+    switch (parsed.type) {
+      case 'ping': {
+        const id = typeof parsed.id === 'string' ? parsed.id : undefined;
+        sendJson(client.ws, {
+          type: 'pong',
+          ...(id !== undefined ? { id } : {}),
+          serverTime: new Date().toISOString(),
+        });
+        return;
+      }
+
+      case 'subscribe_shell':
+        await handleSubscribeShell(client, parsed);
+        return;
+
+      case 'subscribe_thread':
+        handleSubscribeThread(client, parsed);
+        return;
+
+      case 'unsubscribe_thread': {
+        const conversationId = parseRequiredString(parsed.conversationId, 'conversationId');
+        client.subscribedThreads.delete(conversationId);
+        return;
+      }
+
+      case 'subscribe_logs':
+        await handleSubscribeLogs(client, parsed);
+        return;
+
+      case 'unsubscribe_logs':
+        stopLogsSubscription(client);
+        return;
+
+      case 'command': {
+        const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
+        const command = typeof parsed.command === 'string' ? parsed.command : '';
+        const payload = isRecord(parsed.payload) ? parsed.payload : {};
+        if (!requestId || !command) {
+          sendJson(client.ws, {
+            type: 'command_result',
+            requestId,
+            ok: false,
+            error: {
+              code: 'invalid_request',
+              message: 'Command frame requires requestId and command.',
+            },
+          });
+          return;
+        }
+        try {
+          const result = await executeCommand(command, payload);
+          sendJson(client.ws, {
+            type: 'command_result',
+            requestId,
+            ok: true,
+            result,
+          });
+        } catch (error) {
+          sendJson(client.ws, {
+            type: 'command_result',
+            requestId,
+            ok: false,
+            error: toCommandError(error),
+          });
+        }
+        return;
+      }
+
+      default:
+        sendJson(client.ws, {
+          type: 'error',
+          error: { code: 'unknown_frame_type', message: `Unsupported frame type: ${parsed.type}` },
+        });
+    }
+  };
+
+  return {
+    handleUpgrade(request, socket, head) {
+      if (closed) {
+        writeUpgradeRejection(socket, 503, 'Service Unavailable', 'host_unavailable');
+        return;
+      }
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      if (url.pathname !== '/v1/ws') {
+        writeUpgradeRejection(socket, 404, 'Not Found', 'not_found');
+        return;
+      }
+      const token = extractBearerHeader(request) ?? url.searchParams.get('token')?.trim() ?? '';
+      const device = hostAuth.authenticateBearer(token);
+      if (!device) {
+        writeUpgradeRejection(socket, 401, 'Unauthorized', 'unauthorized');
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        const client: ClientState = {
+          ws,
+          device,
+          subscribedShell: false,
+          subscribedThreads: new Set(),
+          logsAbort: null,
+        };
+        clients.set(ws, client);
+        ws.on('close', () => cleanupClient(ws));
+        ws.on('error', () => cleanupClient(ws));
+        ws.on('message', (data) => {
+          void handleFrame(client, data).catch((error) => {
+            sendJson(ws, {
+              type: 'error',
+              error: toCommandError(error),
+            });
+          });
+        });
+
+        const identity = getHostIdentity();
+        const service = getConversationService();
+        sendJson(ws, {
+          type: 'hello',
+          protocolVersion: HOST_PROTOCOL_VERSION,
+          hostId: identity.hostId,
+          hostname: identity.hostname,
+          productVersion: identity.productVersion,
+          deviceId: device.id,
+          latestSeq: service ? service.latestSeq() : 0,
+        });
+      });
+    },
+
+    disconnectDevice,
+
+    async close() {
+      if (closed) return;
+      closed = true;
+      unsubscribeEventBus();
+      for (const [ws, client] of Array.from(clients.entries())) {
+        stopLogsSubscription(client);
+        clients.delete(ws);
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close(1001, 'server_closing');
+        }
+      }
+      await new Promise<void>((resolve) => {
+        wss.close(() => resolve());
+      });
+    },
+  };
+}

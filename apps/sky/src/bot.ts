@@ -2,7 +2,22 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveAgentSessionFactory } from './agents/backend/index.js';
 import { createMainAgentConfig } from './agents/main.js';
+import {
+  ATTACH_FILES_TOOL_NAME,
+  createAttachFilesToolSpec,
+} from './agents/tools/attach-files.js';
+import {
+  CANCEL_SCHEDULED_TOOL_NAME,
+  LIST_SCHEDULED_TOOL_NAME,
+  SCHEDULE_REMINDER_TOOL_NAME,
+  createScheduledToolSpecs,
+} from './agents/tools/schedule.js';
+import { createHostEventBus, type HostEventBus } from './conversation/events.js';
 import { createConversationManager, type ConversationManager } from './conversation/manager.js';
+import {
+  createConversationService,
+  type ConversationService,
+} from './conversation/service.js';
 import { openConversationStore } from './conversation/store.js';
 import type { RuntimeController } from './runtime/controller.js';
 import { createRuntimeAdmin, type RuntimeAdmin } from './runtime/admin.js';
@@ -32,6 +47,8 @@ import type { ClaudeQueryDiagnostics } from './agents/backend/claude-observabili
 
 export type BotRuntime = {
   admin: RuntimeAdmin;
+  conversationService: ConversationService;
+  eventBus: HostEventBus;
   createConversation(options?: CreateConversationOptions): string;
   getConversation(id: string): ConversationRecord | undefined;
   runTurn(conversationId: string, text: string, options?: ConversationTurnOptions): Promise<ConversationTurnResult>;
@@ -41,6 +58,7 @@ export type BotRuntime = {
 export type BotRuntimeOptions = {
   claudeDiagnostics?: ClaudeQueryDiagnostics;
   createSession?: AgentSessionFactory;
+  eventBus?: HostEventBus;
   slackSdk?: SlackSdk;
   backoff?: BackoffOptions;
   random?: () => number;
@@ -125,6 +143,43 @@ export async function startBotRuntime(
     createSession,
   });
 
+  const eventBus = runtimeOptions.eventBus ?? createHostEventBus();
+  const conversationService = createConversationService({
+    store: conversationStore,
+    conversationManager,
+    eventBus,
+    runtimeController,
+    skyHome,
+    agentConfigFactory: ({ conversationId: turnConversationId, saveTurnAttachment }) => {
+      const conversationModel = conversationStore.get(turnConversationId)?.model;
+      return createMainAgentConfig({
+        ...agentOptions,
+        ...(conversationModel ? { model: conversationModel } : {}),
+        customToolNames: [
+          ATTACH_FILES_TOOL_NAME,
+          SCHEDULE_REMINDER_TOOL_NAME,
+          LIST_SCHEDULED_TOOL_NAME,
+          CANCEL_SCHEDULED_TOOL_NAME,
+        ],
+        customToolsFactory: ({ conversationId }) => [
+          createAttachFilesToolSpec({
+            conversationId,
+            saveAttachment: (input) =>
+              saveTurnAttachment({
+                filename: input.filename,
+                mimeType: input.mimeType,
+                data: input.data,
+              }),
+          }),
+          ...createScheduledToolSpecs({
+            store: scheduledJobStore,
+            channelId: 'app',
+          }),
+        ],
+      });
+    },
+  });
+
   const slackAbort = new AbortController();
   const signal = AbortSignal.any([slackAbort.signal, runtimeController.drainingSignal]);
   let slackStatus: DaemonStatus['slack'] = { state: 'not_configured', attempts: 0, nextRetryAt: null };
@@ -196,6 +251,8 @@ export async function startBotRuntime(
   let closePromise: Promise<void> | undefined;
   return {
     admin: createRuntimeAdmin(conversationManager, scheduledJobStore),
+    conversationService,
+    eventBus,
     createConversation(options) {
       return conversationManager.create(options);
     },

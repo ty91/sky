@@ -14,6 +14,12 @@ import type { LogHistory, LogRecord } from './logger.js';
 import type { OperationEvent, OperationRecord, OperationRequest } from './operations.js';
 import type { DaemonStatus } from './types.js';
 import type { TccValidation } from './tcc-validation.js';
+import type {
+  HostIdentity,
+  LocalTokenGrant,
+  PairedDevice,
+  PairingCodeGrant,
+} from './host-types.js';
 
 const CONTROL_REQUEST_TIMEOUT_MS = 2_000;
 const DIAGNOSTICS_REQUEST_TIMEOUT_MS = 10_000;
@@ -158,6 +164,78 @@ async function handleRequest(
   if (url.pathname === '/admin/login-token') {
     if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
     writeJson(response, 201, await control.execute({ type: 'admin.login.issue' }));
+    return;
+  }
+
+  if (url.pathname === '/host/identity') {
+    if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
+    writeJson(response, 200, await control.execute({ type: 'host.identity' }));
+    return;
+  }
+
+  if (url.pathname === '/host/local-token') {
+    if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+    const body = await readJsonBody(request, 'invalid_request');
+    const name =
+      body !== null &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      typeof (body as Record<string, unknown>).name === 'string'
+        ? ((body as Record<string, unknown>).name as string)
+        : undefined;
+    writeJson(
+      response,
+      201,
+      await control.execute({
+        type: 'host.localToken.provision',
+        ...(name !== undefined ? { name } : {}),
+      }),
+    );
+    return;
+  }
+
+  if (url.pathname === '/host/pairing-codes') {
+    if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+    const body = await readJsonBody(request, 'invalid_request');
+    const label =
+      body !== null &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      typeof (body as Record<string, unknown>).label === 'string'
+        ? ((body as Record<string, unknown>).label as string)
+        : undefined;
+    writeJson(
+      response,
+      201,
+      await control.execute({
+        type: 'host.pairing.create',
+        ...(label !== undefined ? { label } : {}),
+      }),
+    );
+    return;
+  }
+
+  if (url.pathname === '/host/devices') {
+    if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
+    writeJson(response, 200, await control.execute({ type: 'host.devices.list' }));
+    return;
+  }
+
+  const hostDeviceMatch = url.pathname.match(/^\/host\/devices\/([^/]+)$/);
+  if (hostDeviceMatch) {
+    if (request.method !== 'DELETE') return methodNotAllowed(response, 'DELETE');
+    let deviceId: string;
+    try {
+      deviceId = decodeURIComponent(hostDeviceMatch[1]);
+    } catch {
+      writeControlError(response, new ControlError('invalid_request'));
+      return;
+    }
+    writeJson(
+      response,
+      200,
+      await control.execute({ type: 'host.devices.revoke', deviceId }),
+    );
     return;
   }
 
@@ -394,6 +472,35 @@ export function getDaemonStatus(socketFile: string): Promise<DaemonStatus> {
 
 export function issueAdminLogin(socketFile: string): Promise<AdminLoginGrant> {
   return requestJson(socketFile, 'POST', '/admin/login-token', 201);
+}
+
+export function getHostIdentity(socketFile: string): Promise<HostIdentity> {
+  return requestJson(socketFile, 'GET', '/host/identity', 200);
+}
+
+export function provisionHostLocalToken(
+  socketFile: string,
+  options?: { name?: string },
+): Promise<LocalTokenGrant> {
+  return requestJson(socketFile, 'POST', '/host/local-token', 201, options);
+}
+
+export function createHostPairingCode(
+  socketFile: string,
+  options?: { label?: string },
+): Promise<PairingCodeGrant> {
+  return requestJson(socketFile, 'POST', '/host/pairing-codes', 201, options);
+}
+
+export function listHostDevices(socketFile: string): Promise<{ devices: PairedDevice[] }> {
+  return requestJson(socketFile, 'GET', '/host/devices', 200);
+}
+
+export function revokeHostDevice(
+  socketFile: string,
+  deviceId: string,
+): Promise<{ revoked: boolean }> {
+  return requestJson(socketFile, 'DELETE', `/host/devices/${encodeURIComponent(deviceId)}`, 200);
 }
 
 export function getDaemonDiagnostics(socketFile: string): Promise<DiagnosticsReport> {

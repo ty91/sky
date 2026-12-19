@@ -1,0 +1,169 @@
+import type { HostEvent } from '../conversation/events.js';
+import type { ActiveToolActivity, ActiveTurnState } from '../conversation/service.js';
+import type {
+  ChatMessageRecord,
+  ConversationAttachmentRecord,
+  ConversationListItem,
+} from '../conversation/types.js';
+
+export const HOST_PROTOCOL_VERSION = 1 as const;
+export const DEFAULT_HOST_PORT = 4815;
+
+export type DevicePlatform = 'macos' | 'ios' | 'cli' | 'other';
+
+export type HostIdentity = {
+  protocolVersion: typeof HOST_PROTOCOL_VERSION;
+  hostId: string;
+  hostname: string;
+  productVersion: string;
+  port: number;
+  tailscaleIps: string[];
+  magicDnsName: string | null;
+};
+
+export type PairedDevice = {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  isLocal: boolean;
+  createdAt: number;
+  lastSeenAt: number | null;
+};
+
+export type PairingCodeGrant = {
+  code: string;
+  expiresAt: string;
+  hostId: string;
+  hostname: string;
+  port: number;
+  endpoints: string[];
+};
+
+export type LocalTokenGrant = {
+  device: PairedDevice;
+  token: string;
+  hostId: string;
+  hostname: string;
+  port: number;
+  endpoint: string;
+};
+
+export type SerializedChatMessage = ChatMessageRecord & {
+  attachments: ConversationAttachmentRecord[];
+};
+
+export type ActiveTurnSummary = {
+  turnId: string;
+  assistantMessageId: string;
+  startedAt: number;
+  tools: ActiveToolActivity[];
+};
+
+export type ShellConversationItem = ConversationListItem & {
+  activeTurn?: ActiveTurnSummary;
+};
+
+export type SerializedHostEvent =
+  | Exclude<
+      HostEvent,
+      | { type: 'message_created' }
+      | { type: 'message_updated' }
+      | { type: 'turn_completed' }
+      | { type: 'conversation_upserted' }
+    >
+  | { type: 'conversation_upserted'; conversation: ShellConversationItem }
+  | { type: 'message_created'; conversationId: string; message: SerializedChatMessage }
+  | { type: 'message_updated'; conversationId: string; message: SerializedChatMessage }
+  | { type: 'turn_completed'; conversationId: string; turnId: string; message: SerializedChatMessage };
+
+export function toActiveTurnSummary(activeTurn: ActiveTurnState | undefined): ActiveTurnSummary | undefined {
+  if (!activeTurn) return undefined;
+  return {
+    turnId: activeTurn.turnId,
+    assistantMessageId: activeTurn.assistantMessageId,
+    startedAt: activeTurn.startedAt,
+    tools: activeTurn.tools.map((tool) => ({ ...tool })),
+  };
+}
+
+export function groupAttachmentsByMessageId(
+  attachments: readonly ConversationAttachmentRecord[],
+): Map<string, ConversationAttachmentRecord[]> {
+  const byMessageId = new Map<string, ConversationAttachmentRecord[]>();
+  for (const attachment of attachments) {
+    if (!attachment.messageId) continue;
+    const list = byMessageId.get(attachment.messageId);
+    if (list) list.push(attachment);
+    else byMessageId.set(attachment.messageId, [attachment]);
+  }
+  return byMessageId;
+}
+
+export function serializeChatMessage(
+  message: ChatMessageRecord,
+  attachments: readonly ConversationAttachmentRecord[],
+): SerializedChatMessage {
+  return {
+    ...message,
+    attachments: [...attachments],
+  };
+}
+
+export function serializeChatMessages(
+  messages: readonly ChatMessageRecord[],
+  attachmentsByMessageId: ReadonlyMap<string, readonly ConversationAttachmentRecord[]>,
+): SerializedChatMessage[] {
+  return messages.map((message) =>
+    serializeChatMessage(message, attachmentsByMessageId.get(message.id) ?? []),
+  );
+}
+
+export function serializeHostEvent(
+  event: HostEvent,
+  helpers: {
+    listAttachmentsForMessage(messageId: string): ConversationAttachmentRecord[];
+    getActiveTurn(conversationId: string): ActiveTurnState | undefined;
+  },
+): SerializedHostEvent {
+  switch (event.type) {
+    case 'conversation_upserted': {
+      const activeTurn = toActiveTurnSummary(helpers.getActiveTurn(event.conversation.id));
+      return {
+        type: 'conversation_upserted',
+        conversation: activeTurn
+          ? { ...event.conversation, activeTurn }
+          : { ...event.conversation },
+      };
+    }
+    case 'message_created':
+      return {
+        type: 'message_created',
+        conversationId: event.conversationId,
+        message: serializeChatMessage(
+          event.message,
+          helpers.listAttachmentsForMessage(event.message.id),
+        ),
+      };
+    case 'message_updated':
+      return {
+        type: 'message_updated',
+        conversationId: event.conversationId,
+        message: serializeChatMessage(
+          event.message,
+          helpers.listAttachmentsForMessage(event.message.id),
+        ),
+      };
+    case 'turn_completed':
+      return {
+        type: 'turn_completed',
+        conversationId: event.conversationId,
+        turnId: event.turnId,
+        message: serializeChatMessage(
+          event.message,
+          helpers.listAttachmentsForMessage(event.message.id),
+        ),
+      };
+    default:
+      return event;
+  }
+}

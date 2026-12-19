@@ -123,6 +123,7 @@ export type ConversationServiceOptions = {
 export type ConversationService = {
   readonly eventBus: HostEventBus;
   getHostId(): string;
+  latestSeq(): number;
   listConversations(options?: ConversationListOptions): ConversationListItem[];
   getConversation(id: string): ConversationListItem | undefined;
   createConversation(options?: CreateConversationOptions): ConversationListItem;
@@ -427,6 +428,10 @@ export function createConversationService(
 
     getHostId() {
       return store.getHostId();
+    },
+
+    latestSeq() {
+      return store.latestSeq();
     },
 
     listConversations(listOptions) {

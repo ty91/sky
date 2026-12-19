@@ -13,6 +13,8 @@ import {
 } from '../runtime/controller.js';
 import type { BackoffOptions } from '../runtime/retry.js';
 import { prepareConversationStorage } from '../conversation/storage-migration.js';
+import { createHostEventBus } from '../conversation/events.js';
+import { openConversationStore } from '../conversation/store.js';
 import type {
   ConversationRecord,
   ConversationTurnOptions,
@@ -70,6 +72,10 @@ import { createSkydClaudeDiagnostics } from './claude-diagnostics.js';
 import { PRODUCT_VERSION } from '../product-version.js';
 import { RUNTIME_KIND } from '../runtime-identity.js';
 import { createTccValidation, type TccValidation } from './tcc-validation.js';
+import { openHostAuthStore } from './host-auth.js';
+import { startHostHttpServer, type HostHttpServer } from './host-http.js';
+import { HOST_PROTOCOL_VERSION, type HostIdentity } from './host-types.js';
+import { detectTailscaleIps } from './tailscale.js';
 
 export type RuntimeStarter = (
   settings: Settings,
@@ -110,6 +116,15 @@ export type StartSkydOptions = {
         port?: number;
         now?: () => Date;
         assets?: AdminAssetReader;
+      };
+  hostApi?:
+    | false
+    | {
+        host?: string;
+        port?: number;
+        now?: () => number;
+        interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+        detectMagicDnsName?: () => Promise<string | null>;
       };
   connections?: Omit<ConnectionsOptions, 'homeDir'>;
   configurationEnv?: NodeJS.ProcessEnv;
@@ -156,6 +171,11 @@ export type Skyd = {
   paths: SkyHome;
   control: DaemonControl;
   status(): DaemonStatus;
+  hostApi?: {
+    port: number;
+    hosts: string[];
+    identity(): HostIdentity;
+  };
   finished: Promise<void>;
   createConversation(options?: CreateConversationOptions): string;
   getConversation(id: string): ConversationRecord | undefined;
@@ -202,8 +222,20 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     supervisionMode: runtimeController.supervisionMode,
   });
   const adminOptions = options.admin === false ? undefined : (options.admin ?? {});
+  const hostApiOptions =
+    options.hostApi !== undefined && options.hostApi !== false ? options.hostApi : undefined;
   const adminHost = adminOptions?.host ?? DEFAULT_ADMIN_HOST;
   const adminPort = adminOptions?.port ?? DEFAULT_ADMIN_PORT;
+  const productVersion = options.productVersion ?? PRODUCT_VERSION;
+  const initialConversationStore = openConversationStore(paths);
+  const hostId = initialConversationStore.getHostId();
+  initialConversationStore.close();
+  const eventBus = createHostEventBus();
+  const hostAuth = openHostAuthStore(paths, {
+    now: hostApiOptions?.now,
+    protect: (values) => logger.protect(values),
+  });
+  let hostServer: HostHttpServer | undefined;
   const mutable: MutableStatus = {
     runtimeState: 'starting',
     slackState: 'not_configured',
@@ -288,7 +320,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       kind: RUNTIME_KIND,
       state: runtimeController.isAccepting() ? mutable.runtimeState : 'draining',
     },
-    productVersion: options.productVersion ?? PRODUCT_VERSION,
+    productVersion,
     slack: {
       state: mutable.slackState,
       attempts: mutable.slackAttempts,
@@ -406,6 +438,52 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
         return updated;
       },
     },
+    host: {
+      identity: () =>
+        hostServer
+          ? hostServer.identity()
+          : {
+              protocolVersion: HOST_PROTOCOL_VERSION,
+              hostId,
+              hostname: os.hostname(),
+              productVersion,
+              port: 0,
+              tailscaleIps: detectTailscaleIps(hostApiOptions?.interfaces),
+              magicDnsName: null,
+            },
+      provisionLocalToken: (name) => {
+        if (!hostServer) throw new ControlError('host_unavailable');
+        const currentIdentity = hostServer.identity();
+        const provisioned = hostAuth.provisionLocalDevice(name);
+        return {
+          device: provisioned.device,
+          token: provisioned.token,
+          hostId: currentIdentity.hostId,
+          hostname: currentIdentity.hostname,
+          port: currentIdentity.port,
+          endpoint: `http://127.0.0.1:${currentIdentity.port}`,
+        };
+      },
+      createPairingCode: (label) => {
+        if (!hostServer) throw new ControlError('host_unavailable');
+        const currentIdentity = hostServer.identity();
+        return hostAuth.createPairingCode({
+          hostId: currentIdentity.hostId,
+          hostname: currentIdentity.hostname,
+          port: currentIdentity.port,
+          endpoints: hostServer.endpoints(),
+          ...(label !== undefined ? { label } : {}),
+        });
+      },
+      listDevices: () => hostAuth.listDevices(),
+      revokeDevice: (deviceId) => {
+        const revoked = hostAuth.revokeDevice(deviceId);
+        if (revoked) {
+          hostServer?.disconnectDevice(deviceId);
+        }
+        return revoked;
+      },
+    },
   });
 
   let controlServer: ControlServer;
@@ -418,10 +496,48 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
   try {
     controlServer = await startControlServer(paths.socketFile, control, tccValidation);
   } catch (error) {
+    hostAuth.close();
+    scheduledJobStore.close();
     logger.log('error', 'control', error instanceof Error ? error.message : String(error));
     throw error;
   }
   logger.log('info', 'daemon', 'Control interface started.');
+
+  if (hostApiOptions) {
+    try {
+      hostServer = await startHostHttpServer({
+        host: hostApiOptions.host,
+        port: hostApiOptions.port,
+        hostId,
+        productVersion,
+        control,
+        hostAuth,
+        eventBus,
+        getConversationService: () =>
+          status().runtime.state === 'ready' ? runtime?.conversationService : undefined,
+        interfaces: hostApiOptions.interfaces,
+        detectMagicDnsName: hostApiOptions.detectMagicDnsName,
+        onBindWarning: (bindHost, error) => {
+          const reason = error instanceof Error ? error.message : String(error);
+          logger.log('warn', 'host', `Host API could not bind to ${bindHost}: ${reason}`);
+        },
+      });
+      logger.log(
+        'info',
+        'host',
+        `Host API started on ${hostServer.hosts.join(', ')}:${hostServer.port}.`,
+      );
+    } catch (error) {
+      addError('host_bind_failed');
+      const reason =
+        error instanceof Error && 'code' in error ? String(error.code) : 'unknown_error';
+      logger.log(
+        'error',
+        'host',
+        `host_bind_failed: Host API could not bind (${reason}).`,
+      );
+    }
+  }
 
   let adminServer: AdminHttpServer | undefined;
   if (adminOptions) {
@@ -494,6 +610,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
 
     runtime = await startRuntime(settings, runtimeController, paths, scheduledJobStore, {
       ...options.runtimeDependencies,
+      eventBus,
       claudeDiagnostics,
       backoff: options.backoff,
       random: options.random,
@@ -546,7 +663,12 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       adminServer = undefined;
       mutable.admin = { ...mutable.admin, state: 'stopped' };
     }
+    if (hostServer) {
+      await hostServer.close();
+      hostServer = undefined;
+    }
     await controlServer.close();
+    hostAuth.close();
     runtimeController.finish();
     logger.log('info', 'daemon', 'Daemon stopped.');
     if (runtimeError) throw runtimeError;
@@ -556,6 +678,15 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     paths,
     control,
     status,
+    ...(hostServer
+      ? {
+          hostApi: {
+            port: hostServer.port,
+            hosts: hostServer.hosts,
+            identity: () => hostServer!.identity(),
+          },
+        }
+      : {}),
     finished: lifecycleTask,
     createConversation(conversationOptions) {
       if (!runtime || status().runtime.state !== 'ready') throw new Error('Sky runtime is not ready.');

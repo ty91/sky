@@ -24,6 +24,12 @@ import type {
 } from './operations.js';
 import type { AdminOverview, DaemonStatus, SystemSnapshot } from './types.js';
 import type { WorkspacePromptSnapshot } from '../workspace-prompts.js';
+import type {
+  HostIdentity,
+  LocalTokenGrant,
+  PairedDevice,
+  PairingCodeGrant,
+} from './host-types.js';
 
 export type ControlConfiguration = PublicConfiguration & {
   activeRevision: number | null;
@@ -63,6 +69,13 @@ export type ControlDependencies = {
     setSecret(name: SecretName, value: string): ControlConfiguration;
     deleteSecret(name: SecretName): ControlConfiguration;
   };
+  host?: {
+    identity(): HostIdentity;
+    provisionLocalToken(name?: string): LocalTokenGrant;
+    createPairingCode(label?: string): PairingCodeGrant;
+    listDevices(): PairedDevice[];
+    revokeDevice(deviceId: string): boolean;
+  };
 };
 
 type ConfigurationPatchBody = {
@@ -94,7 +107,12 @@ export type ControlExecuteRequest =
   | { type: 'restart' }
   | { type: 'operation.create'; body: OperationRequest }
   | { type: 'operation.get'; operationId: string }
-  | { type: 'logs.history'; cursor?: string; limit?: number };
+  | { type: 'logs.history'; cursor?: string; limit?: number }
+  | { type: 'host.identity' }
+  | { type: 'host.localToken.provision'; name?: string }
+  | { type: 'host.pairing.create'; label?: string }
+  | { type: 'host.devices.list' }
+  | { type: 'host.devices.revoke'; deviceId: string };
 
 export type ControlSubscribeRequest =
   | { type: 'operation.events'; operationId: string; after?: number; signal?: AbortSignal }
@@ -137,7 +155,17 @@ export type ControlExecuteResult<Request extends ControlExecuteRequest> =
                 ? OperationRecord
                 : Request extends { type: 'logs.history' }
                   ? LogHistory
-                  : never;
+                  : Request extends { type: 'host.identity' }
+                    ? HostIdentity
+                    : Request extends { type: 'host.localToken.provision' }
+                      ? LocalTokenGrant
+                      : Request extends { type: 'host.pairing.create' }
+                        ? PairingCodeGrant
+                        : Request extends { type: 'host.devices.list' }
+                          ? { devices: PairedDevice[] }
+                          : Request extends { type: 'host.devices.revoke' }
+                            ? { revoked: boolean }
+                            : never;
 
 export type ControlSubscribeResult<Request extends ControlSubscribeRequest> =
   Request extends { type: 'operation.events' } ? AsyncIterable<OperationEvent> : AsyncIterable<LogRecord>;
@@ -153,7 +181,6 @@ export type DaemonControl = {
 
 type ErrorContext = 'default' | 'restart';
 
-// This is the single code-to-HTTP mapping shared by every control adapter.
 function errorStatus(code: string, context: ErrorContext): number {
   if (context === 'restart') return 409;
   switch (code) {
@@ -179,6 +206,7 @@ function errorStatus(code: string, context: ErrorContext): number {
       return 422;
     case 'daemon_draining':
     case 'admin_unavailable':
+    case 'host_unavailable':
     case 'runtime_unavailable':
       return 503;
     case 'internal_error':
@@ -486,6 +514,29 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
               throw new ControlError('invalid_limit');
             }
             return asResult<Request>(dependencies.logger.history(request.cursor, limit));
+          }
+          case 'host.identity':
+            if (!dependencies.host) throw new ControlError('host_unavailable');
+            return asResult<Request>(dependencies.host.identity());
+          case 'host.localToken.provision': {
+            if (!dependencies.host) throw new ControlError('host_unavailable');
+            const grant = dependencies.host.provisionLocalToken(request.name);
+            dependencies.protectSensitiveValues?.([grant.token]);
+            return asResult<Request>(grant);
+          }
+          case 'host.pairing.create': {
+            if (!dependencies.host) throw new ControlError('host_unavailable');
+            const grant = dependencies.host.createPairingCode(request.label);
+            dependencies.protectSensitiveValues?.([grant.code]);
+            return asResult<Request>(grant);
+          }
+          case 'host.devices.list':
+            if (!dependencies.host) throw new ControlError('host_unavailable');
+            return asResult<Request>({ devices: dependencies.host.listDevices() });
+          case 'host.devices.revoke': {
+            if (!dependencies.host) throw new ControlError('host_unavailable');
+            if (!request.deviceId) throw new ControlError('invalid_request');
+            return asResult<Request>({ revoked: dependencies.host.revokeDevice(request.deviceId) });
           }
         }
       } catch (error) {

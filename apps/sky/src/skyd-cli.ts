@@ -37,6 +37,7 @@ function parseAdminPort(value: string): number {
 async function runForeground(
   supervised: boolean,
   adminPort: number | undefined,
+  hostPort: number | undefined,
   dependencies: SkydCliDependencies,
 ): Promise<void> {
   const { startSkyd } = await import('./skyd/app.js');
@@ -46,6 +47,7 @@ async function runForeground(
       ...(dependencies.adminAssets === undefined ? {} : { assets: dependencies.adminAssets }),
       ...(adminPort === undefined ? {} : { port: adminPort }),
     },
+    ...(hostPort === undefined ? {} : { hostApi: { port: hostPort } }),
   });
   try {
     await Promise.race([waitForShutdownSignal(), daemon.finished]);
@@ -65,12 +67,25 @@ export async function runSkyd(
     .option('--foreground', 'Run the daemon in the foreground')
     .option('--supervised', 'Run under the installed process supervisor')
     .option('--admin-port <port>', 'Bind the admin gateway to a specific port', parseAdminPort)
-    .action(async (options: { foreground?: boolean; supervised?: boolean; adminPort?: number }) => {
-      if (!options.foreground) {
-        program.error('skyd must be run explicitly with --foreground');
-      }
-      await runForeground(options.supervised === true, options.adminPort, dependencies);
-    });
+    .option('--host-port <port>', 'Bind the host v1 API to a specific port', parseAdminPort)
+    .action(
+      async (options: {
+        foreground?: boolean;
+        supervised?: boolean;
+        adminPort?: number;
+        hostPort?: number;
+      }) => {
+        if (!options.foreground) {
+          program.error('skyd must be run explicitly with --foreground');
+        }
+        await runForeground(
+          options.supervised === true,
+          options.adminPort,
+          options.hostPort,
+          dependencies,
+        );
+      },
+    );
 
   await program.parseAsync(userArgs, { from: 'user' });
 }
