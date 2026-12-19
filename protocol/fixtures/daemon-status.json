@@ -1,0 +1,39 @@
+{
+  "instanceId": "4f3b2a10-9c8d-4e7f-b6a5-1234567890ab",
+  "supervision": {
+    "mode": "launchd"
+  },
+  "process": {
+    "pid": 4242,
+    "state": "running",
+    "startedAt": "2026-04-01T00:00:00.000Z",
+    "uptimeMs": 125000
+  },
+  "runtime": {
+    "kind": "standalone",
+    "state": "ready"
+  },
+  "productVersion": "0.1.0",
+  "slack": {
+    "state": "connected",
+    "attempts": 1,
+    "nextRetryAt": null
+  },
+  "agent": {
+    "backend": "pi",
+    "model": "anthropic/claude-sonnet-4-6"
+  },
+  "admin": {
+    "state": "listening",
+    "host": "127.0.0.1",
+    "port": 4310,
+    "error": null
+  },
+  "activeWorkCount": 2,
+  "recentErrors": [
+    {
+      "code": "slack_reconnect_delayed",
+      "at": "2026-04-01T00:01:30.000Z"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+[package]
+name = "sky-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+sky-core = { path = "../sky-core" }
+thiserror = { workspace = true }
+uniffi = { workspace = true, features = ["tokio"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+uniffi = { workspace = true, features = ["cargo-metadata", "cli"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
