@@ -8,18 +8,20 @@
 
 		A10000040000000000000001 /* SkyiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000002 /* SkyiOSApp.swift */; };
 		A10000040000000000000002 /* SkyKit in Frameworks */ = {isa = PBXBuildFile; productRef = A100000A0000000000000001 /* SkyKit */; };
-		A10000040000000000000003 /* SkyCoreFFI in Frameworks */ = {isa = PBXBuildFile; productRef = A100000A0000000000000002 /* SkyCoreFFI */; };
+		A10000040000000000000004 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000004 /* QRScannerView.swift */; };
+		A10000040000000000000005 /* MobileRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000005 /* MobileRootView.swift */; };
 
 		A10000030000000000000001 /* Sky.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sky.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000002 /* SkyiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyiOSApp.swift; sourceTree = "<group>"; };
 		A10000030000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A10000030000000000000004 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
+		A10000030000000000000005 /* MobileRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRootView.swift; sourceTree = "<group>"; };
 
 		A10000060000000000000002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				A10000040000000000000002 /* SkyKit in Frameworks */,
-				A10000040000000000000003 /* SkyCoreFFI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -37,6 +39,8 @@
 			isa = PBXGroup;
 			children = (
 				A10000030000000000000002 /* SkyiOSApp.swift */,
+				A10000030000000000000004 /* QRScannerView.swift */,
+				A10000030000000000000005 /* MobileRootView.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -65,7 +69,6 @@
 			name = Sky;
 			packageProductDependencies = (
 				A100000A0000000000000001 /* SkyKit */,
-				A100000A0000000000000002 /* SkyCoreFFI */,
 			);
 			productName = Sky;
 			productReference = A10000030000000000000001 /* Sky.app */;
@@ -90,7 +93,6 @@
 			mainGroup = A10000020000000000000001;
 			packageReferences = (
 				A10000090000000000000001 /* XCLocalSwiftPackageReference "../../apple/SkyKit" */,
-				A10000090000000000000002 /* XCLocalSwiftPackageReference "../../apple/SkyCoreFFI" */,
 			);
 			productRefGroup = A10000020000000000000003 /* Products */;
 			projectDirPath = "";
@@ -113,6 +115,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000040000000000000001 /* SkyiOSApp.swift in Sources */,
+				A10000040000000000000004 /* QRScannerView.swift in Sources */,
+				A10000040000000000000005 /* MobileRootView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -235,20 +239,11 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../apple/SkyKit;
 		};
-		A10000090000000000000002 /* XCLocalSwiftPackageReference "../../apple/SkyCoreFFI" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../apple/SkyCoreFFI;
-		};
 
 		A100000A0000000000000001 /* SkyKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A10000090000000000000001 /* XCLocalSwiftPackageReference "../../apple/SkyKit" */;
 			productName = SkyKit;
-		};
-		A100000A0000000000000002 /* SkyCoreFFI */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A10000090000000000000002 /* XCLocalSwiftPackageReference "../../apple/SkyCoreFFI" */;
-			productName = SkyCoreFFI;
 		};
 	};
 	rootObject = A10000010000000000000001 /* Project object */;

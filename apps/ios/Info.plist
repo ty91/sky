@@ -24,9 +24,15 @@
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Allow Sky to scan pairing QR codes from your Sky host.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Allow Sky to connect to your Sky host over Tailscale or your local network.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

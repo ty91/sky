@@ -11,15 +11,12 @@ const VALID_SDKS = new Set(['iphonesimulator', 'iphoneos']);
 
 function parseArgs(argv) {
   let debug = false;
-  let skipFfi = false;
   let sdk = 'iphonesimulator';
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--debug') {
       debug = true;
-    } else if (arg === '--skip-ffi') {
-      skipFfi = true;
     } else if (arg === '--sdk') {
       const next = argv[index + 1];
       if (!next) {
@@ -38,7 +35,7 @@ function parseArgs(argv) {
     throw new Error(`Unsupported --sdk value: ${sdk} (expected iphonesimulator or iphoneos)`);
   }
 
-  return { debug, skipFfi, sdk };
+  return { debug, sdk };
 }
 
 function runInherit(command, args, extraEnv = {}) {
@@ -61,18 +58,10 @@ function runCapture(command, args, extraEnv = {}) {
 async function main() {
   assert.equal(process.platform, 'darwin', 'Sky iOS build requires macOS');
 
-  const { debug, skipFfi, sdk } = parseArgs(process.argv.slice(2));
+  const { debug, sdk } = parseArgs(process.argv.slice(2));
   const configuration = debug ? 'Debug' : 'Release';
   const destination =
     sdk === 'iphonesimulator' ? 'generic/platform=iOS Simulator' : 'generic/platform=iOS';
-
-  if (!skipFfi) {
-    const ffiArgs = [path.join(root, 'scripts/build-apple-ffi.mjs')];
-    if (debug) {
-      ffiArgs.push('--debug');
-    }
-    runInherit('node', ffiArgs);
-  }
 
   runInherit('xcodebuild', [
     '-project',
