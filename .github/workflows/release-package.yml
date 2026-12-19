@@ -81,7 +81,7 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  desktop:
+  macos:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 75
@@ -103,7 +103,6 @@ jobs:
         run: pnpm release:check-tag
 
       - name: Install pinned Rust toolchain
-        working-directory: apps/desktop
         run: rustup show active-toolchain
 
       - name: Prepare temporary signing keychain
@@ -136,18 +135,18 @@ jobs:
           xcrun notarytool store-credentials "$SKY_NOTARY_PROFILE" --key "$RUNNER_TEMP/sky-notary.p8" --key-id "$SKY_NOTARY_KEY_ID" --issuer "$SKY_NOTARY_ISSUER_ID" --keychain "$SKY_SIGNING_KEYCHAIN" --validate
           rm -f "$RUNNER_TEMP/sky-signing.p12" "$RUNNER_TEMP/sky-notary.p8"
 
-      - name: Build, sign and notarize desktop app
-        run: node scripts/release-desktop.mjs release
+      - name: Build, sign and notarize macOS app
+        run: node scripts/release-macos.mjs release
 
-      - name: Check desktop Rust
-        run: pnpm check:desktop
+      - name: Check Rust and Apple packages
+        run: pnpm check:rust && pnpm check:apple
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-release
+          name: macos-release
           path: |
-            dist/desktop-release/**/Sky-*.zip
-            dist/desktop-release/**/Sky-*.zip.sha256
+            dist/macos-release/**/Sky-*.zip
+            dist/macos-release/**/Sky-*.zip.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -156,11 +155,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-notarization
+          name: macos-notarization
           path: |
-            dist/desktop-release/**/submission.json
-            dist/desktop-release/**/notary-result.json
-            dist/desktop-release/**/notary-log.json
+            dist/macos-release/**/submission.json
+            dist/macos-release/**/notary-result.json
+            dist/macos-release/**/notary-log.json
           if-no-files-found: ignore
           retention-days: 7
 
@@ -176,7 +175,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: [standalone, desktop]
+    needs: [standalone, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -225,20 +224,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify published desktop app
+      - name: Verify published macOS app
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ needs.standalone.outputs.version }}
         run: |
           set -euo pipefail
-          artifact_directory="$RUNNER_TEMP/sky-published-desktop"
+          artifact_directory="$RUNNER_TEMP/sky-published-macos"
           mkdir "$artifact_directory"
           archive="Sky-$RELEASE_VERSION-darwin-arm64.zip"
           gh release download "$GITHUB_REF_NAME" --pattern "$archive" --pattern "$archive.sha256" --dir "$artifact_directory"
           (cd "$artifact_directory" && shasum -a 256 --check "$archive.sha256")
           ditto -x -k "$artifact_directory/$archive" "$artifact_directory"
-          node scripts/release-desktop.mjs verify "$artifact_directory/Sky.app"
-          SKY_DESKTOP_APP="$artifact_directory/Sky.app" pnpm test:desktop
+          node scripts/release-macos.mjs verify "$artifact_directory/Sky.app"
+          SKY_MACOS_APP="$artifact_directory/Sky.app" pnpm test:macos
 
       - name: Build lower-version standalone
         run: |

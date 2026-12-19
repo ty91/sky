@@ -3,7 +3,16 @@
   "env": {
     "node": true
   },
-  "ignorePatterns": ["dist/**", "node_modules/**", ".env*"],
+  "ignorePatterns": [
+    "dist/**",
+    "node_modules/**",
+    ".env*",
+    "target/**",
+    "crates/**",
+    "apple/**",
+    "apps/macos/**",
+    "apps/ios/**"
+  ],
   "categories": {
     "correctness": "error",
     "suspicious": "warn",

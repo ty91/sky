@@ -1,6 +1,6 @@
 # macOS 호스트의 TCC 검증
 
-[macOS 앱](desktop.md) · [서명과 공증](macos-signing.md) · [TY-66](https://linear.app/jakdo/issue/TY-66)
+[macOS 앱](macos.md) · [서명과 공증](macos-signing.md) · [TY-66](https://linear.app/jakdo/issue/TY-66)
 
 설치된 앱의 SMAppService 호스트에서 직접 파일 접근, Pi 파일 도구·Bash, Claude 파일 도구·Bash를 구분한다. 최종 판정에는 실제 도구 결과, 파일 내용, 프로세스 관계, macOS 요청·설정·TCC 진단을 함께 사용한다. 자동 테스트나 서명 검증은 TCC 귀속의 증거가 아니다.
 
@@ -14,7 +14,7 @@
 
 | 역할 | 앱 안의 경로 | 서명 정책 |
 | --- | --- | --- |
-| 네이티브 앱 | `Contents/MacOS/sky-desktop` | Sky Developer ID, 앱 식별자 |
+| 네이티브 앱 | `Contents/MacOS/Sky` | Sky Developer ID, 앱 식별자 |
 | 호스트 | `Contents/MacOS/skyd` | Sky Developer ID, `com.jakdo.sky.skyd`, JIT entitlement |
 | Claude | `Contents/Helpers/claude` | 공급자 Anthropic 서명 유지 |
 | Pi native addon | `Contents/Frameworks/clipboard.darwin-arm64.node` | Sky Developer ID |

@@ -6,7 +6,7 @@ Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·�
 
 ## GitHub Actions 배포 인증
 
-`Release Sky` workflow의 desktop job은 `desktop-release` environment를 사용한다. 이 environment는 `main` branch와 `v*` tag만 허용하며 일반 PR 작업에 서명 자료를 제공하지 않는다. 태그 push는 앱과 CLI 검증이 모두 성공한 뒤 GitHub Release를 발행한다. `main`에서 수동 실행하면 같은 빌드·공증을 수행하지만 Release를 발행하지 않는다.
+`Release Sky` workflow의 `macos` job은 `desktop-release` environment를 사용한다. 이 environment는 `main` branch와 `v*` tag만 허용하며 일반 PR 작업에 서명 자료를 제공하지 않는다. 태그 push는 앱과 CLI 검증이 모두 성공한 뒤 GitHub Release를 발행한다. `main`에서 수동 실행하면 같은 빌드·공증을 수행하지만 Release를 발행하지 않는다.
 
 | GitHub 설정 | 값의 출처와 용도 |
 | --- | --- |
@@ -123,12 +123,6 @@ xcrun notarytool store-credentials sky-notary \
 
 일반 인증서 교체 때문에 기존 Developer ID 인증서를 즉시 폐기하지 않는다. 폐기는 기존 배포 앱의 실행과 설치에 영향을 줄 수 있다. 유출되면 배포를 중지하고 Apple의 인증서 폐기 절차와 영향 범위를 확인한다. API 키 유출은 해당 키를 즉시 폐기하고 새 키로 교체한다. API 개인 키는 Apple에서 다시 다운로드할 수 없으므로 백업까지 잃었다면 새 키가 필요하다.
 
-## 후속 빌드 설정
-
-Tauri 연결 시 `APPLE_SIGNING_IDENTITY`는 위 인증서 이름을 사용한다. API 인증의 설정 이름은 `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH`다. `.p8` 경로가 필요한 도구에는 1Password에서 작업 시간에만 임시 파일을 복원하고 종료 시 제거한다. 직접 `notarytool`을 호출하는 파이프라인은 기존 Keychain 프로필을 사용할 수 있다.
-
-GitHub Actions는 위 environment 설정으로 임시 Keychain을 준비하므로 Tauri의 인증서 가져오기 환경변수는 사용하지 않는다. 비밀 값은 이슈·저장소·로그에 기록하지 않는다.
-
 ## 참고
 
 - [TY-62: 서명 인증서와 공증 인증 준비](https://linear.app/jakdo/issue/TY-62)
@@ -136,28 +130,27 @@ GitHub Actions는 위 environment 설정으로 임시 Keychain을 준비하므�
 - [Apple Developer ID 인증서](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)
 - [Apple App Store Connect API](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api)
 - [Apple 공증 워크플로](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
-- [Tauri macOS 서명과 공증](https://v2.tauri.app/distribute/sign/macos/)
 
 ## 로컬 배포 빌드
 
-[개발 도구](desktop.md)의 고정 버전과 의존성을 설치하고 전용 Keychain을 잠금 해제한 동일 세션에서 저장소 루트의 명령을 실행한다. Keychain 암호는 위의 1Password 항목에서 읽어 메모리로만 전달한다. 대화형 작업에서는 `security unlock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"`의 암호 입력을 사용할 수 있다. 작업 성공·실패 모두 마지막에 Keychain을 다시 잠근다.
+[macOS 앱 가이드](macos.md)의 고정 도구와 의존성을 설치하고 전용 Keychain을 잠금 해제한 동일 세션에서 저장소 루트의 명령을 실행한다. Keychain 암호는 위의 1Password 항목에서 읽어 메모리로만 전달한다. 대화형 작업에서는 `security unlock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"`의 암호 입력을 사용할 수 있다. 작업 성공·실패 모두 마지막에 Keychain을 다시 잠근다.
 
 ```sh
 pnpm install --frozen-lockfile
-node scripts/release-desktop.mjs release
+node scripts/release-macos.mjs release
 security lock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"
 ```
 
-`release`는 Tauri의 `tauri.release.conf.json`을 병합해 Developer ID 정체성과 Hardened Runtime을 적용한다. 기본 `pnpm build:desktop`은 계속 인증서 없는 ad-hoc 개발 빌드다. Tauri의 내장 공증 대신 전용 Keychain의 `sky-notary` 프로필을 사용하는 명시적 공증 단계를 실행하므로 `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`를 빌드 환경에 설정하지 않는다. Keychain은 사용자 검색 목록에 있어야 한다. 다른 전용 Keychain 경로는 `SKY_SIGNING_KEYCHAIN`, 다른 공증 프로필 이름은 `SKY_NOTARY_PROFILE`로 지정한다. 이 변수들은 비밀 값이 아니라 경로·프로필 이름이다.
+`release`는 `node scripts/build-macos.mjs --no-sign`으로 서명 전 번들을 조립한 뒤 Developer ID 정체성과 Hardened Runtime으로 서명하고 전용 Keychain의 `sky-notary` 프로필로 공증한다. 기본 `pnpm build:macos`는 인증서 없는 ad-hoc 개발 빌드다. Keychain은 사용자 검색 목록에 있어야 하며, 다른 Keychain 경로나 공증 프로필은 `SKY_SIGNING_KEYCHAIN`과 `SKY_NOTARY_PROFILE`로 지정한다.
 
-조립된 앱을 `dist/desktop-release/<UTC 시각>/Sky.app`에 복사한 뒤 다음 순서로 처리한다.
+조립된 앱을 `dist/macos-release/<UTC 시각>/Sky.app`에 복사한 뒤 다음 순서로 처리한다.
 
-1. 번들 전체를 스캔해 예상한 Mach-O 4개만 있는지 확인한다. 추가 실행 코드나 symlink는 서명 정책을 검토하기 전까지 실패시킨다.
+1. 번들 전체를 스캔해 예상한 Mach-O 4개(`Contents/MacOS/Sky`, `Contents/MacOS/skyd`, `Contents/Helpers/claude`, `Contents/Frameworks/clipboard.darwin-arm64.node`)만 있는지 확인한다. 추가 실행 코드나 symlink는 실패시킨다.
 2. `Contents/Helpers/claude`의 Anthropic 팀 `Q6L2SF6YDW`, Developer ID 인증서, identifier, 유효한 서명·timestamp·Hardened Runtime을 확인하고 보존한다.
 3. `Contents/Frameworks/clipboard.darwin-arm64.node`를 Sky 팀으로 서명한다. 별도 entitlement를 부여하지 않는다.
-4. `Contents/MacOS/skyd`를 `com.jakdo.sky.skyd`로 서명하며 `entitlements-host.plist`의 `allow-jit`만 적용한다. 같은 팀의 clipboard를 로드하므로 library validation을 끄지 않는다.
+4. `Contents/MacOS/skyd`를 `com.jakdo.sky.skyd`로 서명하며 `apps/macos/Resources/entitlements-host.plist`의 `allow-jit`만 적용한다.
 5. `com.jakdo.sky` 앱을 마지막에 서명한다. 네이티브 주 실행 파일에는 entitlement를 부여하지 않는다. `--deep`은 검증에만 사용하고 재귀 재서명에 사용하지 않는다.
-6. 서명된 앱의 격리 실행 스모크를 수행하고 제출용 ZIP을 만든다. Apple 공증 요청 ID를 저장한 다음 최대 30분 동안 결과를 기다린다.
+6. 서명된 앱의 격리 실행 스모크(`test/macos-bundle.smoke.mjs`)를 수행하고 제출용 ZIP을 만든다. Apple 공증 요청 ID를 저장한 다음 최대 30분 동안 결과를 기다린다.
 7. `Accepted`인 경우에만 앱에 티켓을 staple하고 `stapler validate`, `codesign --verify --deep --strict`, Gatekeeper `spctl --assess`를 통과한 후 최종 ZIP과 SHA-256 파일을 생성한다.
 
 최종 배포 파일은 `Sky-<제품 버전>-darwin-arm64.zip`과 `.zip.sha256`이다. `submission.zip`은 티켓 첨부 전 제출용이므로 배포하지 않는다. `submission.json`, `notary-result.json`, `notary-log.json`은 요청·진단 기록이다. 서명 후 plist, 실행 코드, 자원을 바꾸면 서명이 무효화되므로 전체 서명·공증을 다시 수행한다. 티켓 첨부 외에는 완성된 앱 내용을 수정하지 않는다. 사용자 설정과 DB는 앱 밖의 기존 Sky home에 유지한다.
@@ -167,10 +160,10 @@ security lock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"
 다른 Mac에서 개발용 앱을 빌드한 경우 번들 전체를 서명 Mac으로 복사한 뒤 동일 checkout의 아래 명령을 실행할 수 있다. 인증서의 개인 키는 복사하지 않는다. `APP`과 `OUTPUT`은 절대 경로로 지정한다.
 
 ```sh
-node scripts/release-desktop.mjs sign "$APP"
-SKY_DESKTOP_APP="$APP" pnpm test:desktop
-node scripts/release-desktop.mjs notarize "$APP" "$OUTPUT"
-node scripts/release-desktop.mjs verify "$APP"
+node scripts/release-macos.mjs sign "$APP"
+SKY_MACOS_APP="$APP" pnpm test:macos
+node scripts/release-macos.mjs notarize "$APP" "$OUTPUT"
+node scripts/release-macos.mjs verify "$APP"
 ```
 
 `sign`은 공급자 서명을 먼저 검사하고 native addon → 호스트 → 앱 순서로 처리한다. 중간 실패 시 배포하지 않고 원본 빌드 또는 작업 복사본에서 `sign`부터 재시도한다. 서명이나 실행 검증을 생략하고 제출하지 않는다.
@@ -178,7 +171,7 @@ node scripts/release-desktop.mjs verify "$APP"
 공증 대기 시간 초과나 연결 종료는 거부를 뜻하지 않는다. `submission.json`의 `id`를 확인하고 **제출했던 동일한 앱**으로 다음 명령을 실행한다. 이미 승인된 요청은 결과·로그 조회와 티켓 첨부부터 완료한다. 공증 요청을 중복 생성할 필요는 없다.
 
 ```sh
-node scripts/release-desktop.mjs notarize "$APP" "$OUTPUT" "$SUBMISSION_ID"
+node scripts/release-macos.mjs notarize "$APP" "$OUTPUT" "$SUBMISSION_ID"
 ```
 
 `Invalid` 또는 `Rejected`는 `notary-log.json`의 경로·진단을 확인해 수정하고 다시 빌드·서명·제출한다. Apple 연결 또는 인증 오류는 `notarytool info`·`log`를 같은 프로필로 직접 실행해 진단할 수 있다. 요청 ID가 저장되기 전에 연결이 끊겼다면 `notarytool history`로 최근 제출을 확인한다. stapler나 Gatekeeper 실패도 최종 ZIP 생성을 중단한다. 승인 상태에서 네트워크 오류가 난 경우 동일 요청 ID로 재개한다. `codesign` 실패는 코드 목록, 공급자 서명, 팀·identifier, timestamp와 entitlement를 먼저 확인한다.
@@ -190,11 +183,11 @@ node scripts/release-desktop.mjs notarize "$APP" "$OUTPUT" "$SUBMISSION_ID"
 ```sh
 shasum -a 256 -c Sky-<제품 버전>-darwin-arm64.zip.sha256
 ditto -x -k Sky-<제품 버전>-darwin-arm64.zip "$INSTALL_DIRECTORY"
-node scripts/release-desktop.mjs verify "$INSTALL_DIRECTORY/Sky.app"
-SKY_DESKTOP_APP="$INSTALL_DIRECTORY/Sky.app" pnpm test:desktop
+node scripts/release-macos.mjs verify "$INSTALL_DIRECTORY/Sky.app"
+SKY_MACOS_APP="$INSTALL_DIRECTORY/Sky.app" pnpm test:macos
 open "$INSTALL_DIRECTORY/Sky.app"
 ```
 
 `verify`와 스모크는 개발 checkout의 검증 도구이며 설치된 앱 자체는 Node.js·Bun·checkout을 요구하지 않는다. 배포 ZIP은 다른 Mac에서 Gatekeeper로 검사하고, 스모크는 서명된 호스트의 Bun 런타임으로 Pi native addon을 로드하며 Claude `--version`, UDS와 admin 제공을 확인한다. 모델 인증을 쓰는 실제 turn은 [backend acceptance](standalone-acceptance.md)의 별도 검증이다.
 
-서비스 등록·기동은 [SMAppService 격리 검증](desktop.md#smappservice-격리-검증)을 따른다. 서명 전 고유 테스트 식별자·Sky home을 지정한 fixture를 위 `sign` 명령으로 서명할 수 있다. 이 fixture는 배포 앱 식별자와 달라 `notarize` 대상이 아니다. 실제 다운로드 앱의 서비스 등록은 기존 운영 설치와 충돌하지 않는 별도 로그인 사용자에서 확인한다. 재로그인, 실제 Pi·Claude 도구의 TCC 귀속, 두 버전 교체 후 권한 유지는 별도 검증이며 코드 서명이나 공증 성공만으로 통과했다고 간주하지 않는다.
+서비스 등록·기동은 [SMAppService 격리 검증](macos.md#smappservice-격리-검증)을 따른다. 서명 전 고유 테스트 식별자·Sky home을 지정한 fixture를 위 `sign` 명령으로 서명할 수 있다. 이 fixture는 배포 앱 식별자와 달라 `notarize` 대상이 아니다. 실제 다운로드 앱의 서비스 등록은 기존 운영 설치와 충돌하지 않는 별도 로그인 사용자에서 확인한다. 재로그인, 실제 Pi·Claude 도구의 TCC 귀속, 두 버전 교체 후 권한 유지는 별도 검증이며 코드 서명이나 공증 성공만으로 통과했다고 간주하지 않는다.

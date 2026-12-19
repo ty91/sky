@@ -32,7 +32,7 @@ git tag v<version>
 git push origin v<version>
 ```
 
-`Release Sky` workflow는 GitHub-hosted macOS arm64에서 CLI와 앱을 별도 job으로 빌드합니다. CLI job은 tag와 `package.json` version 일치, lint, typecheck, 전체 테스트, standalone 실행과 실제 LaunchAgent lifecycle, archive·checksum 계약을 검증합니다. 앱 job은 고정 Rust 도구로 빌드·검사하고 Developer ID 서명, 격리된 내장 호스트 실행, Apple 공증·stapling·Gatekeeper 검증을 수행합니다. 인증 설정은 [CI 서명 가이드](macos-signing.md#github-actions-배포-인증)를 따릅니다.
+`Release Sky` workflow는 GitHub-hosted macOS arm64에서 CLI와 앱을 별도 job으로 빌드합니다. CLI job은 tag와 `package.json` version 일치, lint, typecheck, 전체 테스트, standalone 실행과 실제 LaunchAgent lifecycle, archive·checksum 계약을 검증합니다. macOS 앱 job은 고정 Rust·Swift 도구로 빌드·검사하고 Developer ID 서명, 격리된 내장 호스트 실행, Apple 공증·stapling·Gatekeeper 검증을 수행합니다. 인증 설정은 [CI 서명 가이드](macos-signing.md#github-actions-배포-인증)를 따릅니다.
 
 두 job이 모두 성공하면 checksum을 재검증하고 다음 네 파일을 하나의 GitHub Release에 발행합니다.
 
@@ -55,6 +55,6 @@ curl -fsSL https://raw.githubusercontent.com/ty91/sky/main/install.sh | sh -s --
 
 ## 서명과 기존 설치 전환
 
-CI와 수동 배포의 인증서·공증 인증 및 복구 절차는 [macOS 서명 문서](macos-signing.md)에 있습니다. 기존 CLI 서비스에서 앱으로 옮길 때는 [서비스 인계 절차](desktop.md#기존-cli-설치와-충돌)를 따릅니다. 릴리스 발행 자체는 설치된 호스트를 교체하지 않습니다.
+CI와 수동 배포의 인증서·공증 인증 및 복구 절차는 [macOS 서명 문서](macos-signing.md)에 있습니다. 기존 CLI 서비스에서 앱으로 옮길 때는 [서비스 인계 절차](macos.md#기존-cli-설치와-충돌)를 따릅니다. 릴리스 발행 자체는 설치된 호스트를 교체하지 않습니다.
 
 Homebrew 또는 외부 maintenance cron을 사용하던 환경은 배포 전에 [마이그레이션 절차](migrations.md)를 확인합니다. Installer와 updater는 사용자 crontab을 수정하지 않습니다.
