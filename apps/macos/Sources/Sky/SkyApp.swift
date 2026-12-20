@@ -3,11 +3,19 @@ import Combine
 import SkyKit
 import SwiftUI
 
+enum DesktopDestination: Equatable, Sendable {
+    case chat
+    case settings(DesktopSettingsSection)
+}
+
 @MainActor
 final class SkyDesktopModel: ObservableObject {
     @Published var role: SkyAppRole?
-    @Published var isShowingOperationsSheet = false
-    @Published var isShowingHostSheet = false
+    @Published var destination: DesktopDestination = .chat
+    @Published var isSidebarVisible = true
+    @Published var isShowingAddHostSheet = false
+    @Published var draftModelOverride: String?
+    @Published var searchFocusNonce = 0
     @Published private(set) var isConnected = false
     @Published private(set) var localConnectionError: String?
 
@@ -48,26 +56,195 @@ final class SkyDesktopModel: ObservableObject {
         activateCurrentRole()
     }
 
+    var isInSettings: Bool {
+        if case .settings = destination {
+            return true
+        }
+        return false
+    }
+
+    var activeHostDisplayName: String {
+        switch store.connectionState {
+        case .connected(let identity):
+            return identity.hostname
+        default:
+            switch role {
+            case .host:
+                return Host.current().localizedName ?? "로컬 호스트"
+            case .remote:
+                return store.currentProfile?.hostname ?? store.currentProfile?.endpoint ?? "원격 호스트"
+            case nil:
+                return "연결 안 됨"
+            }
+        }
+    }
+
+    var connectionStatusColor: Color {
+        switch store.connectionState {
+        case .connected:
+            return SkyPalette.statusGreen
+        case .connecting:
+            return SkyPalette.statusAmber
+        case .disconnected:
+            return SkyPalette.tertiaryInk
+        case .revoked, .error:
+            return SkyPalette.statusRed
+        }
+    }
+
+    var connectionStatusLabel: String {
+        switch store.connectionState {
+        case .connected:
+            return "연결됨"
+        case .connecting:
+            return "연결 중"
+        case .disconnected:
+            return "연결 끊김"
+        case .revoked:
+            return "기기 해제됨"
+        case .error:
+            return "연결 오류"
+        }
+    }
+
     func selectRole(_ newRole: SkyAppRole) {
         if role == newRole {
             return
         }
         store.disconnect()
+        store.resetWorkspaceState()
         if role == .host {
             hostModel.stopMonitoring()
         }
         localConnectionError = nil
         isProvisioningLocal = false
         usedCachedLocalToken = false
-        isShowingHostSheet = false
-        isShowingOperationsSheet = false
         role = newRole
         roleStore.save(newRole)
         activateCurrentRole()
     }
 
+    func activateLocalHost() {
+        if role != .host {
+            selectRole(.host)
+        } else {
+            hostModel.startMonitoring()
+            if let snapshot = hostModel.snapshot, snapshot.hostState == .running, !store.isConnected {
+                Task {
+                    await connectLocalHost(snapshot: snapshot, forceReprovision: false)
+                }
+            }
+        }
+    }
+
+    func activateRemoteProfile(_ profile: SkyConnectionProfile) {
+        if role == .host {
+            hostModel.stopMonitoring()
+        }
+        localConnectionError = nil
+        isProvisioningLocal = false
+        usedCachedLocalToken = false
+        role = .remote
+        roleStore.save(.remote)
+        Task {
+            await store.connectProfile(profile)
+        }
+    }
+
+    func pairAndActivateRemoteHost(endpoint: String, code: String) async throws {
+        if role == .host {
+            hostModel.stopMonitoring()
+        }
+        localConnectionError = nil
+        isProvisioningLocal = false
+        usedCachedLocalToken = false
+        let deviceName = Host.current().localizedName ?? "Mac"
+        try await store.pairAndConnect(
+            endpoint: endpoint,
+            code: code,
+            deviceName: deviceName,
+            platform: "macos"
+        )
+        role = .remote
+        roleStore.save(.remote)
+        destination = .chat
+    }
+
+    func removeRemoteProfile(_ profile: SkyConnectionProfile) {
+        store.forgetProfile(profile)
+    }
+
+    func openAddRemoteHost() {
+        isShowingAddHostSheet = true
+    }
+
+    func openSettings(_ section: DesktopSettingsSection = .connections) {
+        let resolved: DesktopSettingsSection
+        if section.requiresConnection && !store.isConnected {
+            resolved = .connections
+        } else {
+            resolved = section
+        }
+        destination = .settings(resolved)
+        if !isSidebarVisible {
+            withAnimation(.easeOut(duration: 0.2)) {
+                isSidebarVisible = true
+            }
+        }
+        if resolved == .connections {
+            hostModel.ensureStatusLoaded()
+        }
+    }
+
+    func toggleSidebar() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            isSidebarVisible.toggle()
+        }
+    }
+
+    func focusSearch() {
+        if !isSidebarVisible {
+            withAnimation(.easeOut(duration: 0.2)) {
+                isSidebarVisible = true
+            }
+        }
+        searchFocusNonce &+= 1
+    }
+
+    func selectConversation(_ id: String) {
+        destination = .chat
+        Task {
+            await store.selectConversation(id)
+        }
+    }
+
+    func startFreshThreadLanding() {
+        destination = .chat
+        draftModelOverride = nil
+        Task {
+            await store.selectConversation(nil)
+        }
+    }
+
+    func sendFromFreshLanding(
+        text: String,
+        attachments: [(filename: String, mimeType: String, data: Data)],
+        model modelOverride: String?
+    ) async {
+        guard store.isConnected else { return }
+        guard let created = await store.createConversation(model: modelOverride) else {
+            return
+        }
+        await store.sendMessage(
+            conversationId: created.id,
+            text: text,
+            attachments: attachments
+        )
+    }
+
     func createNewConversation() {
         guard store.isConnected else { return }
+        destination = .chat
         Task {
             _ = await store.createConversation()
         }
@@ -211,6 +388,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             mainWindow = window
             window.isReleasedWhenClosed = false
             window.delegate = self
+            window.styleMask.insert(.fullSizeContentView)
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.toolbar = nil
         }
     }
 
@@ -259,22 +440,34 @@ struct SkyApp: App {
                     appDelegate.attach(window: window)
                 }
             )
-            .frame(minWidth: 720, minHeight: 520)
+            .frame(minWidth: 820, minHeight: 560)
         }
-        .defaultSize(width: 1040, height: 740)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("새 대화") {
-                    desktopModel.createNewConversation()
+                    desktopModel.startFreshThreadLanding()
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!desktopModel.isConnected)
             }
             CommandGroup(replacing: .appSettings) {
                 Button("설정...") {
-                    desktopModel.isShowingOperationsSheet = true
+                    desktopModel.openSettings(.connections)
                 }
                 .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(after: .sidebar) {
+                Button("사이드바 토글") {
+                    desktopModel.toggleSidebar()
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+
+                Button("대화 검색") {
+                    desktopModel.focusSearch()
+                }
+                .keyboardShortcut("f", modifiers: .command)
                 .disabled(!desktopModel.isConnected)
             }
         }

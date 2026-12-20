@@ -46,6 +46,17 @@ final class HostServiceModel: ObservableObject {
         startPolling(delayed: false)
     }
 
+    func ensureStatusLoaded() {
+        if !hasLoadedBuildInfo {
+            loadBuildInfo()
+        }
+        if snapshot == nil && !isBusy {
+            Task {
+                await perform(.status)
+            }
+        }
+    }
+
     func stopMonitoring() {
         isMonitoring = false
         pollingTask?.cancel()
