@@ -33,18 +33,22 @@ import type {
   ListMessagesForMemoryOptions,
   ListMessagesOptions,
   ListMessagesPage,
+  ListSegmentsOptions,
   MainPendingDeltaKind,
   MainPendingDeltaRecord,
   MemoryMessageRecord,
   MemoryPolicy,
+  MessageSearchMatchMode,
   MessageSearchOptions,
   MessageSearchResult,
   PersistedSession,
+  SegmentSearchOptions,
+  SegmentSearchResult,
   UpdateMessagePatch,
   UpdateSegmentPatch,
 } from './types.js';
 
-const CONVERSATION_SCHEMA_VERSION = '7';
+const CONVERSATION_SCHEMA_VERSION = '8';
 export const LEGACY_SLACK_PROVIDER = 'slack';
 const LEGACY_SLACK_THREAD_KEY = /^[A-Z0-9]+:\d+\.\d+$/;
 const MAIN_CONVERSATION_DEFAULT_TITLE = 'Sky';
@@ -129,12 +133,57 @@ function parseSearchTerms(query: string): string[] {
     .filter((term) => term.length > 0);
 }
 
-function canUseFtsTrigram(terms: string[]): boolean {
-  return terms.length > 0 && terms.every((term) => [...term].length >= 3);
+function splitTermsByFtsEligibility(terms: string[]): {
+  longTerms: string[];
+  shortTerms: string[];
+} {
+  const longTerms: string[] = [];
+  const shortTerms: string[] = [];
+  for (const term of terms) {
+    if ([...term].length >= 3) {
+      longTerms.push(term);
+    } else {
+      shortTerms.push(term);
+    }
+  }
+  return { longTerms, shortTerms };
 }
 
-function buildFtsMatchQuery(terms: string[]): string {
-  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(' ');
+function buildFtsMatchQuery(terms: string[], operator: 'AND' | 'OR' = 'AND'): string {
+  const separator = operator === 'OR' ? ' OR ' : ' ';
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(separator);
+}
+
+function normalizeListSegmentsOptions(
+  limitOrOptions?: number | ListSegmentsOptions,
+): ListSegmentsOptions {
+  if (typeof limitOrOptions === 'number') {
+    return { limit: limitOrOptions };
+  }
+  return limitOrOptions ?? {};
+}
+
+function countSubstringOccurrences(text: string, term: string): number {
+  let count = 0;
+  let pos = 0;
+  while (true) {
+    const idx = text.indexOf(term, pos);
+    if (idx === -1) break;
+    count += 1;
+    pos = idx + term.length;
+  }
+  return count;
+}
+
+function segmentOverlapsRange(
+  segment: { createdAt: number; lastTurnAt?: number; closedAt?: number },
+  startTime?: number,
+  endTime?: number,
+): boolean {
+  const segmentEnd = segment.closedAt ?? segment.lastTurnAt ?? segment.createdAt;
+  if (startTime !== undefined && segmentEnd < startTime) return false;
+  if (endTime !== undefined && segment.createdAt > endTime) return false;
+  return true;
 }
 
 function buildSnippet(content: string, terms: string[]): string {
@@ -222,6 +271,14 @@ type MessageRow = {
 type SearchMessageRow = MessageRow & {
   conversation_kind: string;
   conversation_title: string | null;
+  conversation_archived_at?: number | null;
+  conversation_memory_policy?: string | null;
+};
+
+type SearchSegmentRow = SegmentRow & {
+  conversation_kind: string;
+  conversation_title: string | null;
+  conversation_archived_at: number | null;
 };
 
 type SegmentRow = {
@@ -513,6 +570,16 @@ function createConversationTablesV7(db: DatabaseSync): void {
       ON conversation_attachments (message_id);
   `);
   createV7AuxiliaryTables(db);
+  createV8Indexes(db);
+}
+
+function createV8Indexes(db: DatabaseSync): void {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_conversation_messages_conv_created
+      ON conversation_messages (conversation_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_conversation_messages_created
+      ON conversation_messages (created_at);
+  `);
 }
 
 function ensureMainConversationRow(db: DatabaseSync): string {
@@ -736,6 +803,14 @@ function migrateConversationsV6ToV7(db: DatabaseSync): void {
     createV7AuxiliaryTables(db);
     db.exec("INSERT INTO conversation_messages_fts(conversation_messages_fts) VALUES('rebuild')");
     ensureMainConversationRow(db);
+    setSchemaVersion(db, '7');
+  });
+}
+
+function migrateConversationsV7ToV8(db: DatabaseSync): void {
+  inTransaction(db, () => {
+    createV8Indexes(db);
+    ensureMainConversationRow(db);
     setSchemaVersion(db, CONVERSATION_SCHEMA_VERSION);
   });
 }
@@ -794,6 +869,10 @@ function ensureSchema(db: DatabaseSync, createId: () => string): void {
   }
   if (version === '6') {
     migrateConversationsV6ToV7(db);
+    version = '7';
+  }
+  if (version === '7') {
+    migrateConversationsV7ToV8(db);
     version = CONVERSATION_SCHEMA_VERSION;
   }
   if (version !== CONVERSATION_SCHEMA_VERSION) {
@@ -1287,19 +1366,86 @@ export function openConversationStore(
     listConversations(listOptions: ConversationListOptions = {}): ConversationListItem[] {
       const includeArchivedFlag = listOptions.includeArchived ? 1 : 0;
       const kindFilter = listOptions.kind ?? null;
-      const rows =
-        listOptions.limit !== undefined
-          ? (statements.listConversationsLimited.all(
-              includeArchivedFlag,
-              kindFilter,
-              kindFilter,
-              Math.max(0, listOptions.limit),
-            ) as ConversationListRow[])
-          : (statements.listConversationsAll.all(
-              includeArchivedFlag,
-              kindFilter,
-              kindFilter,
-            ) as ConversationListRow[]);
+      const titleTerms =
+        listOptions.titleQuery !== undefined ? parseSearchTerms(listOptions.titleQuery) : [];
+      const hasExtraFilters =
+        titleTerms.length > 0 ||
+        listOptions.updatedAfter !== undefined ||
+        listOptions.updatedBefore !== undefined;
+
+      let rows: ConversationListRow[];
+      if (!hasExtraFilters) {
+        rows =
+          listOptions.limit !== undefined
+            ? (statements.listConversationsLimited.all(
+                includeArchivedFlag,
+                kindFilter,
+                kindFilter,
+                Math.max(0, listOptions.limit),
+              ) as ConversationListRow[])
+            : (statements.listConversationsAll.all(
+                includeArchivedFlag,
+                kindFilter,
+                kindFilter,
+              ) as ConversationListRow[]);
+      } else {
+        const conditions: string[] = [
+          '(? = 1 OR c.archived_at IS NULL)',
+          '(? IS NULL OR c.kind = ?)',
+        ];
+        const params: Array<string | number | null> = [
+          includeArchivedFlag,
+          kindFilter,
+          kindFilter,
+        ];
+        for (const term of titleTerms) {
+          conditions.push("INSTR(LOWER(COALESCE(c.title, '')), LOWER(?)) > 0");
+          params.push(term);
+        }
+        if (listOptions.updatedAfter !== undefined) {
+          conditions.push('COALESCE(c.last_message_at, c.updated_at) >= ?');
+          params.push(listOptions.updatedAfter);
+        }
+        if (listOptions.updatedBefore !== undefined) {
+          conditions.push('COALESCE(c.last_message_at, c.updated_at) <= ?');
+          params.push(listOptions.updatedBefore);
+        }
+        const limitClause = listOptions.limit !== undefined ? ' LIMIT ?' : '';
+        if (listOptions.limit !== undefined) {
+          params.push(Math.max(0, listOptions.limit));
+        }
+        rows = db
+          .prepare(`
+            SELECT
+              c.id,
+              c.title,
+              c.source,
+              c.kind,
+              c.memory_policy,
+              c.parent_message_id,
+              c.pinned_at,
+              c.model,
+              c.archived_at,
+              c.last_message_at,
+              c.last_read_seq,
+              c.created_at,
+              c.updated_at,
+              (SELECT COUNT(*) FROM conversation_messages m WHERE m.conversation_id = c.id) AS message_count,
+              (SELECT COALESCE(MAX(m.seq), 0) FROM conversation_messages m WHERE m.conversation_id = c.id) AS latest_seq,
+              (SELECT COUNT(*) FROM conversation_messages m WHERE m.conversation_id = c.id AND m.seq > c.last_read_seq AND m.role = 'assistant') AS unread_count,
+              (SELECT m.content FROM conversation_messages m WHERE m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS last_message_content,
+              (SELECT m.role FROM conversation_messages m WHERE m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS last_message_role
+            FROM conversations c
+            WHERE ${conditions.join(' AND ')}
+            ORDER BY
+              CASE WHEN c.kind = 'main' THEN 0 ELSE 1 END ASC,
+              CASE WHEN c.pinned_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+              COALESCE(c.pinned_at, 0) DESC,
+              COALESCE(c.last_message_at, c.updated_at) DESC,
+              c.id ASC${limitClause}
+          `)
+          .all(...params) as ConversationListRow[];
+      }
 
       const linksByConversation = new Map<string, ConversationLink[]>();
       for (const row of statements.allLinks.all() as LinkRow[]) {
@@ -1540,9 +1686,20 @@ export function openConversationStore(
         conditions.push('seq < ?');
         params.push(listOptions.beforeSeq);
       }
+      if (listOptions.startTime !== undefined) {
+        conditions.push('created_at >= ?');
+        params.push(listOptions.startTime);
+      }
+      if (listOptions.endTime !== undefined) {
+        conditions.push('created_at <= ?');
+        params.push(listOptions.endTime);
+      }
 
       const whereClause = conditions.join(' AND ');
-      const backwardWindow = listOptions.afterSeq === undefined && listOptions.limit !== undefined;
+      const backwardWindow =
+        listOptions.afterSeq === undefined &&
+        listOptions.startTime === undefined &&
+        listOptions.limit !== undefined;
       let rows: MessageRow[];
       let hasMore = false;
 
@@ -1648,48 +1805,93 @@ export function openConversationStore(
       if (limit === 0) return [];
 
       const scope = searchOptions.scope ?? 'all';
-      const conditions: string[] = [];
-      const params: Array<string | number> = [];
+      const sort = searchOptions.sort ?? 'recent';
+      const sharedConditions: string[] = [];
+      const sharedParams: Array<string | number> = [];
 
       if (scope === 'main' || scope === 'side') {
-        conditions.push('c.kind = ?');
-        params.push(scope);
+        sharedConditions.push('c.kind = ?');
+        sharedParams.push(scope);
       }
       if (searchOptions.conversationId !== undefined) {
-        conditions.push('m.conversation_id = ?');
-        params.push(searchOptions.conversationId);
+        sharedConditions.push('m.conversation_id = ?');
+        sharedParams.push(searchOptions.conversationId);
+      }
+      if (searchOptions.includeArchived === false) {
+        sharedConditions.push('c.archived_at IS NULL');
+      }
+      if (searchOptions.startTime !== undefined) {
+        sharedConditions.push('m.created_at >= ?');
+        sharedParams.push(searchOptions.startTime);
+      }
+      if (searchOptions.endTime !== undefined) {
+        sharedConditions.push('m.created_at <= ?');
+        sharedParams.push(searchOptions.endTime);
+      }
+      if (searchOptions.role !== undefined && searchOptions.role !== 'all') {
+        sharedConditions.push('m.role = ?');
+        sharedParams.push(searchOptions.role);
+      }
+      if (searchOptions.statuses !== undefined && searchOptions.statuses.length > 0) {
+        sharedConditions.push(
+          `m.status IN (${searchOptions.statuses.map(() => '?').join(', ')})`,
+        );
+        sharedParams.push(...searchOptions.statuses);
+      }
+      if (searchOptions.excludeTurnId !== undefined) {
+        sharedConditions.push('(m.turn_id IS NULL OR m.turn_id != ?)');
+        sharedParams.push(searchOptions.excludeTurnId);
+      }
+      if (searchOptions.beforeSeq !== undefined) {
+        sharedConditions.push('m.seq < ?');
+        sharedParams.push(searchOptions.beforeSeq);
       }
 
+      const { longTerms, shortTerms } = splitTermsByFtsEligibility(terms);
       let rows: SearchMessageRow[];
-      if (canUseFtsTrigram(terms)) {
-        const ftsQuery = buildFtsMatchQuery(terms);
-        conditions.unshift('conversation_messages_fts MATCH ?');
-        params.unshift(ftsQuery);
+      let matchMode: MessageSearchMatchMode = 'exact_all';
+
+      const selectColumns = `
+        m.*,
+        c.kind AS conversation_kind,
+        c.title AS conversation_title,
+        c.archived_at AS conversation_archived_at,
+        c.memory_policy AS conversation_memory_policy
+      `;
+
+      if (longTerms.length > 0) {
+        const conditions = ['conversation_messages_fts MATCH ?', ...sharedConditions];
+        const params: Array<string | number> = [
+          buildFtsMatchQuery(longTerms, 'AND'),
+          ...sharedParams,
+        ];
+        for (const shortTerm of shortTerms) {
+          conditions.push('INSTR(LOWER(m.content), LOWER(?)) > 0');
+          params.push(shortTerm);
+        }
+        const orderBy =
+          sort === 'relevance' ? 'bm25(conversation_messages_fts) ASC, m.seq DESC' : 'm.seq DESC';
         rows = db
           .prepare(`
-            SELECT
-              m.*,
-              c.kind AS conversation_kind,
-              c.title AS conversation_title
+            SELECT ${selectColumns}
             FROM conversation_messages_fts
             JOIN conversation_messages m ON m.seq = conversation_messages_fts.rowid
             JOIN conversations c ON c.id = m.conversation_id
             WHERE ${conditions.join(' AND ')}
-            ORDER BY m.seq DESC
+            ORDER BY ${orderBy}
             LIMIT ?
           `)
           .all(...params, limit) as SearchMessageRow[];
       } else {
+        const conditions = [...sharedConditions];
+        const params: Array<string | number> = [...sharedParams];
         for (const term of terms) {
           conditions.push('INSTR(LOWER(m.content), LOWER(?)) > 0');
           params.push(term);
         }
         rows = db
           .prepare(`
-            SELECT
-              m.*,
-              c.kind AS conversation_kind,
-              c.title AS conversation_title
+            SELECT ${selectColumns}
             FROM conversation_messages m
             JOIN conversations c ON c.id = m.conversation_id
             WHERE ${conditions.join(' AND ')}
@@ -1699,13 +1901,68 @@ export function openConversationStore(
           .all(...params, limit) as SearchMessageRow[];
       }
 
+      if (rows.length === 0 && searchOptions.allowRelaxedFallback && terms.length >= 2) {
+        matchMode = 'relaxed';
+        const matchScoreExpr = terms
+          .map(() => '(CASE WHEN INSTR(LOWER(m.content), LOWER(?)) > 0 THEN 1 ELSE 0 END)')
+          .join(' + ');
+
+        if (shortTerms.length === 0 && longTerms.length > 0) {
+          const conditions = ['conversation_messages_fts MATCH ?', ...sharedConditions];
+          const params: Array<string | number> = [
+            ...terms,
+            buildFtsMatchQuery(longTerms, 'OR'),
+            ...sharedParams,
+          ];
+          const orderBy =
+            sort === 'relevance'
+              ? 'match_score DESC, bm25(conversation_messages_fts) ASC, m.seq DESC'
+              : 'match_score DESC, m.seq DESC';
+          rows = db
+            .prepare(`
+              SELECT
+                ${selectColumns},
+                (${matchScoreExpr}) AS match_score
+              FROM conversation_messages_fts
+              JOIN conversation_messages m ON m.seq = conversation_messages_fts.rowid
+              JOIN conversations c ON c.id = m.conversation_id
+              WHERE ${conditions.join(' AND ')}
+              ORDER BY ${orderBy}
+              LIMIT ?
+            `)
+            .all(...params, limit) as SearchMessageRow[];
+        } else {
+          const orCondition = terms
+            .map(() => 'INSTR(LOWER(m.content), LOWER(?)) > 0')
+            .join(' OR ');
+          const conditions = [...sharedConditions, `(${orCondition})`];
+          const params: Array<string | number> = [...terms, ...sharedParams, ...terms];
+          rows = db
+            .prepare(`
+              SELECT
+                ${selectColumns},
+                (${matchScoreExpr}) AS match_score
+              FROM conversation_messages m
+              JOIN conversations c ON c.id = m.conversation_id
+              WHERE ${conditions.join(' AND ')}
+              ORDER BY match_score DESC, m.seq DESC
+              LIMIT ?
+            `)
+            .all(...params, limit) as SearchMessageRow[];
+        }
+      }
+
       return rows.map((row) => {
         const message = messageFromRow(row);
+        const kind = normalizeKind(row.conversation_kind);
         return {
           message,
           conversationId: message.conversationId,
-          conversationKind: normalizeKind(row.conversation_kind),
+          conversationKind: kind,
           ...(row.conversation_title !== null ? { conversationTitle: row.conversation_title } : {}),
+          conversationArchived: row.conversation_archived_at !== null && row.conversation_archived_at !== undefined,
+          conversationMemoryPolicy: normalizeMemoryPolicy(row.conversation_memory_policy, kind),
+          matchMode,
           snippet: buildSnippet(message.content, terms),
         };
       });
@@ -1883,12 +2140,131 @@ export function openConversationStore(
       return row ? segmentFromRow(row) : undefined;
     },
 
-    listSegments(conversationId: string, limit?: number): ConversationSegmentRecord[] {
-      const rows =
-        limit !== undefined
-          ? (statements.listSegmentsLimited.all(conversationId, Math.max(0, limit)) as SegmentRow[])
-          : (statements.listSegmentsAll.all(conversationId) as SegmentRow[]);
+    listSegments(
+      conversationId: string,
+      limitOrOptions?: number | ListSegmentsOptions,
+    ): ConversationSegmentRecord[] {
+      const segmentOptions = normalizeListSegmentsOptions(limitOrOptions);
+      if (segmentOptions.startTime === undefined && segmentOptions.endTime === undefined) {
+        const rows =
+          segmentOptions.limit !== undefined
+            ? (statements.listSegmentsLimited.all(
+                conversationId,
+                Math.max(0, segmentOptions.limit),
+              ) as SegmentRow[])
+            : (statements.listSegmentsAll.all(conversationId) as SegmentRow[]);
+        return rows.map(segmentFromRow);
+      }
+
+      const conditions = ['conversation_id = ?'];
+      const params: Array<string | number> = [conversationId];
+      if (segmentOptions.startTime !== undefined) {
+        conditions.push('COALESCE(closed_at, last_turn_at, created_at) >= ?');
+        params.push(segmentOptions.startTime);
+      }
+      if (segmentOptions.endTime !== undefined) {
+        conditions.push('created_at <= ?');
+        params.push(segmentOptions.endTime);
+      }
+      const limitClause = segmentOptions.limit !== undefined ? ' LIMIT ?' : '';
+      if (segmentOptions.limit !== undefined) {
+        params.push(Math.max(0, segmentOptions.limit));
+      }
+      const rows = db
+        .prepare(`
+          SELECT * FROM conversation_segments
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY segment_index DESC${limitClause}
+        `)
+        .all(...params) as SegmentRow[];
       return rows.map(segmentFromRow);
+    },
+
+    searchSegments(searchOptions: SegmentSearchOptions): SegmentSearchResult[] {
+      const terms = parseSearchTerms(searchOptions.query);
+      if (terms.length === 0) return [];
+      const limit =
+        searchOptions.limit !== undefined
+          ? Math.max(0, searchOptions.limit)
+          : DEFAULT_SEARCH_LIMIT;
+      if (limit === 0) return [];
+
+      const sharedConditions = [
+        "s.handoff_summary IS NOT NULL AND TRIM(s.handoff_summary) != ''",
+      ];
+      const sharedParams: Array<string | number> = [];
+      if (searchOptions.conversationId !== undefined) {
+        sharedConditions.push('s.conversation_id = ?');
+        sharedParams.push(searchOptions.conversationId);
+      }
+      if (searchOptions.startTime !== undefined) {
+        sharedConditions.push('COALESCE(s.closed_at, s.last_turn_at, s.created_at) >= ?');
+        sharedParams.push(searchOptions.startTime);
+      }
+      if (searchOptions.endTime !== undefined) {
+        sharedConditions.push('s.created_at <= ?');
+        sharedParams.push(searchOptions.endTime);
+      }
+
+      const exactConditions = [...sharedConditions];
+      const exactParams: Array<string | number> = [...sharedParams];
+      for (const term of terms) {
+        exactConditions.push('INSTR(LOWER(s.handoff_summary), LOWER(?)) > 0');
+        exactParams.push(term);
+      }
+
+      let matchMode: MessageSearchMatchMode = 'exact_all';
+      let rows = db
+        .prepare(`
+          SELECT
+            s.*,
+            c.kind AS conversation_kind,
+            c.title AS conversation_title,
+            c.archived_at AS conversation_archived_at
+          FROM conversation_segments s
+          JOIN conversations c ON c.id = s.conversation_id
+          WHERE ${exactConditions.join(' AND ')}
+          ORDER BY COALESCE(s.closed_at, s.last_turn_at, s.created_at) DESC, s.segment_index DESC
+          LIMIT ?
+        `)
+        .all(...exactParams, limit) as SearchSegmentRow[];
+
+      if (rows.length === 0 && searchOptions.allowRelaxedFallback && terms.length >= 2) {
+        matchMode = 'relaxed';
+        const matchScoreExpr = terms
+          .map(() => '(CASE WHEN INSTR(LOWER(s.handoff_summary), LOWER(?)) > 0 THEN 1 ELSE 0 END)')
+          .join(' + ');
+        const orCondition = terms
+          .map(() => 'INSTR(LOWER(s.handoff_summary), LOWER(?)) > 0')
+          .join(' OR ');
+        rows = db
+          .prepare(`
+            SELECT
+              s.*,
+              c.kind AS conversation_kind,
+              c.title AS conversation_title,
+              c.archived_at AS conversation_archived_at,
+              (${matchScoreExpr}) AS match_score
+            FROM conversation_segments s
+            JOIN conversations c ON c.id = s.conversation_id
+            WHERE ${sharedConditions.join(' AND ')} AND (${orCondition})
+            ORDER BY match_score DESC, COALESCE(s.closed_at, s.last_turn_at, s.created_at) DESC, s.segment_index DESC
+            LIMIT ?
+          `)
+          .all(...terms, ...sharedParams, ...terms, limit) as SearchSegmentRow[];
+      }
+
+      return rows.map((row) => {
+        const segment = segmentFromRow(row);
+        return {
+          segment,
+          conversationKind: normalizeKind(row.conversation_kind),
+          ...(row.conversation_title !== null ? { conversationTitle: row.conversation_title } : {}),
+          conversationArchived: row.conversation_archived_at !== null,
+          matchMode,
+          snippet: buildSnippet(segment.handoffSummary ?? '', terms),
+        };
+      });
     },
 
     createSegment(input: CreateSegmentInput): ConversationSegmentRecord {
@@ -2118,9 +2494,28 @@ export function createInMemoryConversationStore(
     get: read,
 
     listConversations(listOptions = {}) {
+      const titleTerms =
+        listOptions.titleQuery !== undefined
+          ? parseSearchTerms(listOptions.titleQuery).map((term) => term.toLowerCase())
+          : [];
       const items = [...conversations.values()]
         .filter((conversation) => listOptions.includeArchived || conversation.archivedAt === undefined)
         .filter((conversation) => (listOptions.kind ? conversation.kind === listOptions.kind : true))
+        .filter((conversation) => {
+          if (titleTerms.length === 0) return true;
+          const lowerTitle = (conversation.title ?? '').toLowerCase();
+          return titleTerms.every((term) => lowerTitle.includes(term));
+        })
+        .filter((conversation) => {
+          const activityAt = conversation.lastMessageAt ?? conversation.updatedAt;
+          if (listOptions.updatedAfter !== undefined && activityAt < listOptions.updatedAfter) {
+            return false;
+          }
+          if (listOptions.updatedBefore !== undefined && activityAt > listOptions.updatedBefore) {
+            return false;
+          }
+          return true;
+        })
         .map((conversation): ConversationListItem => {
           const convMessages = messages
             .filter((msg) => msg.conversationId === conversation.id)
@@ -2374,12 +2769,18 @@ export function createInMemoryConversationStore(
         .filter((msg) => msg.conversationId === conversationId)
         .filter((msg) => (listOptions.afterSeq !== undefined ? msg.seq > listOptions.afterSeq : true))
         .filter((msg) => (listOptions.beforeSeq !== undefined ? msg.seq < listOptions.beforeSeq : true))
+        .filter((msg) =>
+          listOptions.startTime !== undefined ? msg.createdAt >= listOptions.startTime : true,
+        )
+        .filter((msg) =>
+          listOptions.endTime !== undefined ? msg.createdAt <= listOptions.endTime : true,
+        )
         .sort((a, b) => a.seq - b.seq);
 
       let hasMore = false;
       if (listOptions.limit !== undefined) {
         const limit = Math.max(0, listOptions.limit);
-        if (listOptions.afterSeq === undefined) {
+        if (listOptions.afterSeq === undefined && listOptions.startTime === undefined) {
           hasMore = filtered.length > limit;
           filtered = filtered.slice(Math.max(0, filtered.length - limit));
         } else {
@@ -2450,34 +2851,105 @@ export function createInMemoryConversationStore(
       if (limit === 0) return [];
 
       const scope = searchOptions.scope ?? 'all';
+      const sort = searchOptions.sort ?? 'recent';
       const lowerTerms = terms.map((term) => term.toLowerCase());
-      const matches: MessageSearchResult[] = [];
+      const statusSet =
+        searchOptions.statuses && searchOptions.statuses.length > 0
+          ? new Set(searchOptions.statuses)
+          : undefined;
 
-      const sorted = [...messages].sort((a, b) => b.seq - a.seq);
-      for (const message of sorted) {
-        if (searchOptions.conversationId !== undefined && message.conversationId !== searchOptions.conversationId) {
-          continue;
+      const eligible = messages.filter((message) => {
+        if (
+          searchOptions.conversationId !== undefined &&
+          message.conversationId !== searchOptions.conversationId
+        ) {
+          return false;
         }
         const conversation = conversations.get(message.conversationId);
-        if (!conversation) continue;
+        if (!conversation) return false;
         if ((scope === 'main' || scope === 'side') && conversation.kind !== scope) {
-          continue;
+          return false;
         }
+        if (searchOptions.includeArchived === false && conversation.archivedAt !== undefined) {
+          return false;
+        }
+        if (searchOptions.startTime !== undefined && message.createdAt < searchOptions.startTime) {
+          return false;
+        }
+        if (searchOptions.endTime !== undefined && message.createdAt > searchOptions.endTime) {
+          return false;
+        }
+        if (
+          searchOptions.role !== undefined &&
+          searchOptions.role !== 'all' &&
+          message.role !== searchOptions.role
+        ) {
+          return false;
+        }
+        if (statusSet && !statusSet.has(message.status)) {
+          return false;
+        }
+        if (
+          searchOptions.excludeTurnId !== undefined &&
+          message.turnId === searchOptions.excludeTurnId
+        ) {
+          return false;
+        }
+        if (searchOptions.beforeSeq !== undefined && message.seq >= searchOptions.beforeSeq) {
+          return false;
+        }
+        return true;
+      });
+
+      const scoreMatches = (message: ChatMessageRecord) => {
         const lowerContent = message.content.toLowerCase();
-        if (!lowerTerms.every((term) => lowerContent.includes(term))) {
-          continue;
+        let matchedDistinct = 0;
+        let totalHits = 0;
+        for (const term of lowerTerms) {
+          const hits = countSubstringOccurrences(lowerContent, term);
+          if (hits > 0) {
+            matchedDistinct += 1;
+            totalHits += hits;
+          }
         }
-        matches.push({
+        return { matchedDistinct, totalHits };
+      };
+
+      let matchMode: MessageSearchMatchMode = 'exact_all';
+      let scored = eligible
+        .map((message) => ({ message, ...scoreMatches(message) }))
+        .filter((entry) => entry.matchedDistinct === lowerTerms.length);
+
+      if (scored.length === 0 && searchOptions.allowRelaxedFallback && lowerTerms.length >= 2) {
+        matchMode = 'relaxed';
+        scored = eligible
+          .map((message) => ({ message, ...scoreMatches(message) }))
+          .filter((entry) => entry.matchedDistinct > 0);
+      }
+
+      scored.sort((a, b) => {
+        if (matchMode === 'relaxed' && b.matchedDistinct !== a.matchedDistinct) {
+          return b.matchedDistinct - a.matchedDistinct;
+        }
+        if (sort === 'relevance' && b.totalHits !== a.totalHits) {
+          return b.totalHits - a.totalHits;
+        }
+        return b.message.seq - a.message.seq;
+      });
+
+      return scored.slice(0, limit).map(({ message }) => {
+        const conversation = conversations.get(message.conversationId)!;
+        return {
           message: { ...message },
           conversationId: message.conversationId,
           conversationKind: conversation.kind,
           ...(conversation.title !== undefined ? { conversationTitle: conversation.title } : {}),
+          conversationArchived: conversation.archivedAt !== undefined,
+          conversationMemoryPolicy: conversation.memoryPolicy,
+          matchMode,
           snippet: buildSnippet(message.content, terms),
-        });
-        if (matches.length >= limit) break;
-      }
-
-      return matches;
+        };
+      });
     },
 
     latestSeq() {
@@ -2635,12 +3107,76 @@ export function createInMemoryConversationStore(
       return matching[0] ? { ...matching[0] } : undefined;
     },
 
-    listSegments(conversationId, limit) {
+    listSegments(conversationId, limitOrOptions) {
+      const segmentOptions = normalizeListSegmentsOptions(limitOrOptions);
       const items = [...segments.values()]
         .filter((seg) => seg.conversationId === conversationId)
+        .filter((seg) => segmentOverlapsRange(seg, segmentOptions.startTime, segmentOptions.endTime))
         .sort((a, b) => b.segmentIndex - a.segmentIndex)
         .map((seg) => ({ ...seg }));
-      return limit !== undefined ? items.slice(0, Math.max(0, limit)) : items;
+      return segmentOptions.limit !== undefined
+        ? items.slice(0, Math.max(0, segmentOptions.limit))
+        : items;
+    },
+
+    searchSegments(searchOptions) {
+      const terms = parseSearchTerms(searchOptions.query);
+      if (terms.length === 0) return [];
+      const limit =
+        searchOptions.limit !== undefined
+          ? Math.max(0, searchOptions.limit)
+          : DEFAULT_SEARCH_LIMIT;
+      if (limit === 0) return [];
+      const lowerTerms = terms.map((term) => term.toLowerCase());
+
+      const eligible = [...segments.values()].filter((seg) => {
+        if (!seg.handoffSummary || !seg.handoffSummary.trim()) return false;
+        if (
+          searchOptions.conversationId !== undefined &&
+          seg.conversationId !== searchOptions.conversationId
+        ) {
+          return false;
+        }
+        return segmentOverlapsRange(seg, searchOptions.startTime, searchOptions.endTime);
+      });
+
+      const scoreSegment = (seg: ConversationSegmentRecord) => {
+        const lower = (seg.handoffSummary ?? '').toLowerCase();
+        return lowerTerms.filter((term) => lower.includes(term)).length;
+      };
+
+      let matchMode: MessageSearchMatchMode = 'exact_all';
+      let scored = eligible
+        .map((seg) => ({ seg, matched: scoreSegment(seg) }))
+        .filter((entry) => entry.matched === lowerTerms.length);
+
+      if (scored.length === 0 && searchOptions.allowRelaxedFallback && lowerTerms.length >= 2) {
+        matchMode = 'relaxed';
+        scored = eligible
+          .map((seg) => ({ seg, matched: scoreSegment(seg) }))
+          .filter((entry) => entry.matched > 0);
+      }
+
+      scored.sort((a, b) => {
+        if (matchMode === 'relaxed' && b.matched !== a.matched) {
+          return b.matched - a.matched;
+        }
+        const endA = a.seg.closedAt ?? a.seg.lastTurnAt ?? a.seg.createdAt;
+        const endB = b.seg.closedAt ?? b.seg.lastTurnAt ?? b.seg.createdAt;
+        return endB - endA || b.seg.segmentIndex - a.seg.segmentIndex;
+      });
+
+      return scored.slice(0, limit).map(({ seg }) => {
+        const conversation = conversations.get(seg.conversationId)!;
+        return {
+          segment: { ...seg },
+          conversationKind: conversation.kind,
+          ...(conversation.title !== undefined ? { conversationTitle: conversation.title } : {}),
+          conversationArchived: conversation.archivedAt !== undefined,
+          matchMode,
+          snippet: buildSnippet(seg.handoffSummary ?? '', terms),
+        };
+      });
     },
 
     createSegment(input) {

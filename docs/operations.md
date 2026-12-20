@@ -126,7 +126,7 @@ sky operation watch <operation-id>
 
 메모리 계층은 SQLite `sky.db`의 `conversation_messages` + FTS5를 단일 L1 원천으로 삼아 4계층으로 동작합니다.
 
-- **L1 (Raw Archive & FTS5)**: `sky.db`의 영구 메시지 이력과 한국어·영어 FTS5 인덱스. 에이전트가 `search_history`, `read_history_window` 도구로 직접 조회합니다.
+- **L1 (Raw Archive & FTS5)**: `sky.db`의 영구 메시지 이력과 한국어·영어 FTS5 인덱스. 에이전트가 `list_conversations`, `list_segments`, `search_history`, `read_history_window` 도구로 메인·사이드챗(아카이브 포함)과 세그먼트 요약을 직접 조회합니다.
 - **L2 (Working State & Segment Handoff)**: `memory_policy = 'include'` 대화(메인 스레드 및 기억 포함 사이드챗)에 새 메시지가 쌓인 뒤 메인 스레드가 10분 이상 유휴 상태이거나 세그먼트 롤오버가 일어날 때 실행되어 `memory/_working.md`(Open Loops·Active Handoff·Decision Ledger)와 세그먼트 핸드오프 요약을 갱신합니다.
 - **L3 (Dream)**: 매일 `02:00` (`Asia/Seoul`)에 세그먼트 단위 Map(`digest`) → 일간 요약·지식 갱신(`synthesize`) → 모순 점검 및 `MEMORY.md` 6KB 정제(`tidy`) 3단계로 실행합니다.
 - **L4 (Reflection)**: 매주 월요일 `03:00` (`weekly`)과 매월 1일 `03:30` (`monthly`)에 다일간 패턴·장기 미해결 안건·볼트 정리를 수행해 `memory/episodes/weekly/`, `monthly/`를 작성합니다. 주간 회고에 체크인 메시지가 있으면 메인 스레드에 프로액티브로 전달됩니다.

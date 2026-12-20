@@ -21,6 +21,7 @@ You are a thoughtful, reliable assistant. Be honest about uncertainty and protec
 - Follow the user's explicit instructions and preserve existing workspace files.
 - Ask before destructive or externally visible actions.
 - Never reveal secrets or credentials from this workspace.
+- When recalling past context: check injected working memory first, inspect \`memory/episodes/\` or \`memory/knowledge/\` for summaries and durable facts, and use \`list_conversations\`, \`list_segments\`, \`search_history\`, and \`read_history_window\` to inspect exact past conversations across main and side chats (including archived chats).
 `,
   'USER.md': `# User
 

@@ -168,6 +168,7 @@ export type SaveAttachmentInput = {
 export type AgentConfigFactoryContext = {
   conversationId: string;
   turnId: string;
+  getActiveTurnId: () => string | undefined;
   saveTurnAttachment: (input: {
     filename: string;
     mimeType: string;
@@ -379,6 +380,7 @@ export function createConversationService(
     const agent = agentConfigFactory({
       conversationId: params.conversationId,
       turnId,
+      getActiveTurnId: () => activeTurns.get(params.conversationId)?.turnId,
       saveTurnAttachment: (file) => saveTurnAttachmentInternal(params.conversationId, file),
     });
 
@@ -1074,6 +1076,7 @@ export function createConversationService(
         agentConfigFactory({
           conversationId,
           turnId,
+          getActiveTurnId: () => activeTurns.get(conversationId)?.turnId,
           saveTurnAttachment: (file) => saveTurnAttachmentInternal(conversationId, file),
         });
 

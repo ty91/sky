@@ -147,6 +147,8 @@ test('Layer 0 systemPrompt and tool set remain byte-identical across turns and a
     assert.equal(capturedSessions[0].systemPrompt, 'SOUL_CONTENT\n\nAGENTS_CONTENT\n\nUSER_CONTENT');
     assert.equal(capturedSessions[1].systemPrompt, capturedSessions[0].systemPrompt);
     assert.deepEqual(capturedSessions[1].tools, capturedSessions[0].tools);
+    assert.ok(capturedSessions[0].tools.includes('list_conversations'));
+    assert.ok(capturedSessions[0].tools.includes('list_segments'));
     assert.ok(capturedSessions[0].tools.includes('search_history'));
     assert.ok(capturedSessions[0].tools.includes('read_history_window'));
     assert.ok(runtime.segmentSteward);

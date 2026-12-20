@@ -13,6 +13,8 @@ import {
   createBackgroundTaskToolSpecs,
 } from './agents/tools/background-task.js';
 import {
+  LIST_CONVERSATIONS_TOOL_NAME,
+  LIST_SEGMENTS_TOOL_NAME,
   READ_HISTORY_WINDOW_TOOL_NAME,
   SEARCH_HISTORY_TOOL_NAME,
   createHistoryToolSpecs,
@@ -199,6 +201,8 @@ export async function startBotRuntime(
     createMainAgentConfig({
       ...agentOptions,
       customToolNames: [
+        LIST_CONVERSATIONS_TOOL_NAME,
+        LIST_SEGMENTS_TOOL_NAME,
         SEARCH_HISTORY_TOOL_NAME,
         READ_HISTORY_WINDOW_TOOL_NAME,
       ],
@@ -219,7 +223,11 @@ export async function startBotRuntime(
     backendName: createSession.backend,
     onBeforeSegmentRollover,
     getTaskRunner: () => backgroundTaskRunner,
-    agentConfigFactory: ({ conversationId: turnConversationId, saveTurnAttachment }) => {
+    agentConfigFactory: ({
+      conversationId: turnConversationId,
+      getActiveTurnId,
+      saveTurnAttachment,
+    }) => {
       const conversationModel = conversationStore.get(turnConversationId)?.model;
       return createMainAgentConfig({
         ...agentOptions,
@@ -229,6 +237,8 @@ export async function startBotRuntime(
           SCHEDULE_REMINDER_TOOL_NAME,
           LIST_SCHEDULED_TOOL_NAME,
           CANCEL_SCHEDULED_TOOL_NAME,
+          LIST_CONVERSATIONS_TOOL_NAME,
+          LIST_SEGMENTS_TOOL_NAME,
           SEARCH_HISTORY_TOOL_NAME,
           READ_HISTORY_WINDOW_TOOL_NAME,
           SPAWN_TASK_TOOL_NAME,
@@ -251,6 +261,7 @@ export async function startBotRuntime(
           ...createHistoryToolSpecs({
             store: conversationStore,
             skyHome,
+            getCurrentTurnId: getActiveTurnId,
           }),
           ...createBackgroundTaskToolSpecs({
             getTaskRunner: () => backgroundTaskRunner,

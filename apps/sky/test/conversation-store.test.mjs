@@ -176,7 +176,7 @@ test('conversation store keeps conversations, links, and sessions across reopen'
     systemPrompt: 'frozen prompt',
   });
   reopened.close();
-  assert.equal(schemaVersion(dbPath), '7');
+  assert.equal(schemaVersion(dbPath), '8');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -231,7 +231,7 @@ test('conversation store migrates v4 Slack threads, thread models, and scheduled
   assert.equal(store.get(scheduled.conversationId)?.model, undefined);
   store.close();
 
-  assert.equal(schemaVersion(dbPath), '7');
+  assert.equal(schemaVersion(dbPath), '8');
   assert.deepEqual(
     tableNames(dbPath).filter(
       (name) => name !== 'sqlite_sequence' && !name.startsWith('conversation_messages_fts'),
@@ -310,7 +310,7 @@ test('conversation store migrates v1 session_file records through v4 into conver
     agentName: 'main',
   });
   store.close();
-  assert.equal(schemaVersion(dbPath), '7');
+  assert.equal(schemaVersion(dbPath), '8');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -337,14 +337,14 @@ for (const version of ['2', '3']) {
       agentName: 'main',
     });
     store.close();
-    assert.equal(schemaVersion(dbPath), '7');
+    assert.equal(schemaVersion(dbPath), '8');
     rmSync(dir, { recursive: true, force: true });
   });
 }
 
 test('conversation store refuses an unknown future schema version', () => {
   const { dir, dbPath } = tempDatabase();
-  writeLegacyDatabase(dbPath, "INSERT INTO schema_meta (name, value) VALUES ('conversation_schema_version', '8');");
-  assert.throws(() => openConversationStore(dbPath), /Unsupported conversation schema version: 8/);
+  writeLegacyDatabase(dbPath, "INSERT INTO schema_meta (name, value) VALUES ('conversation_schema_version', '9');");
+  assert.throws(() => openConversationStore(dbPath), /Unsupported conversation schema version: 9/);
   rmSync(dir, { recursive: true, force: true });
 });

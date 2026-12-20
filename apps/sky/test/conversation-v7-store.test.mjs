@@ -148,7 +148,7 @@ test('v6 to v7 migration converts existing conversations to side chats, creates 
     const version = db
       .prepare("SELECT value FROM schema_meta WHERE name = 'conversation_schema_version'")
       .get();
-    assert.equal(version.value, '7');
+    assert.equal(version.value, '8');
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

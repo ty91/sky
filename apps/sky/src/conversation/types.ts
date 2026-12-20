@@ -23,6 +23,12 @@ export type MainPendingDeltaKind =
 
 export type MessageSearchScope = 'all' | 'main' | 'side';
 
+export type MessageSearchSort = 'recent' | 'relevance';
+
+export type MessageSearchMatchMode = 'exact_all' | 'relaxed';
+
+export type MessageSearchRoleFilter = 'all' | ChatMessageRole;
+
 export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
 export type BackgroundTaskSummary = {
@@ -84,6 +90,9 @@ export type ConversationPatch = {
 export type ConversationListOptions = {
   includeArchived?: boolean;
   kind?: ConversationKind;
+  titleQuery?: string;
+  updatedAfter?: number;
+  updatedBefore?: number;
   limit?: number;
 };
 
@@ -208,6 +217,15 @@ export type MessageSearchOptions = {
   query: string;
   scope?: MessageSearchScope;
   conversationId?: string;
+  includeArchived?: boolean;
+  startTime?: number;
+  endTime?: number;
+  role?: MessageSearchRoleFilter;
+  statuses?: ChatMessageStatus[];
+  excludeTurnId?: string;
+  beforeSeq?: number;
+  sort?: MessageSearchSort;
+  allowRelaxedFallback?: boolean;
   limit?: number;
 };
 
@@ -216,6 +234,33 @@ export type MessageSearchResult = {
   conversationId: string;
   conversationKind: ConversationKind;
   conversationTitle?: string;
+  conversationArchived?: boolean;
+  conversationMemoryPolicy?: MemoryPolicy;
+  matchMode?: MessageSearchMatchMode;
+  snippet: string;
+};
+
+export type ListSegmentsOptions = {
+  startTime?: number;
+  endTime?: number;
+  limit?: number;
+};
+
+export type SegmentSearchOptions = {
+  query: string;
+  conversationId?: string;
+  startTime?: number;
+  endTime?: number;
+  allowRelaxedFallback?: boolean;
+  limit?: number;
+};
+
+export type SegmentSearchResult = {
+  segment: ConversationSegmentRecord;
+  conversationKind: ConversationKind;
+  conversationTitle?: string;
+  conversationArchived?: boolean;
+  matchMode: MessageSearchMatchMode;
   snippet: string;
 };
 
@@ -240,6 +285,8 @@ export type UpdateMessagePatch = {
 export type ListMessagesOptions = {
   afterSeq?: number;
   beforeSeq?: number;
+  startTime?: number;
+  endTime?: number;
   limit?: number;
 };
 
@@ -342,7 +389,11 @@ export interface ConversationStore {
   listAttachmentsForMessage(messageId: string): ConversationAttachmentRecord[];
   attachToMessage(attachmentIds: string[], messageId: string): void;
   getActiveSegment(conversationId: string, backend?: string): ConversationSegmentRecord | undefined;
-  listSegments(conversationId: string, limit?: number): ConversationSegmentRecord[];
+  listSegments(
+    conversationId: string,
+    limitOrOptions?: number | ListSegmentsOptions,
+  ): ConversationSegmentRecord[];
+  searchSegments(options: SegmentSearchOptions): SegmentSearchResult[];
   createSegment(input: CreateSegmentInput): ConversationSegmentRecord;
   updateSegment(id: string, patch: UpdateSegmentPatch): ConversationSegmentRecord | undefined;
   closeSegment(id: string, patch?: CloseSegmentPatch): ConversationSegmentRecord | undefined;
