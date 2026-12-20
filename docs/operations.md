@@ -112,30 +112,36 @@ Claude query의 진행 단계는 `claude-query` scope에 기록됩니다. 첫 SD
 
 SDK raw stderr/debug는 기본 비활성입니다. LaunchAgent 조사 때만 `SKY_CLAUDE_DIAGNOSTICS=1 sky service install`로 활성화할 수 있으며 Sky home의 `logs/claude-agent-sdk.debug.log`를 mode `0600`, 데몬 실행당 최대 10 MiB로 기록합니다. raw debug에는 민감한 실행 정보가 포함될 수 있으므로 공유하지 말고 조사 후 플래그 없이 `sky service install`을 다시 실행해 비활성화합니다.
 
-## Memory와 dream
+## L1-L4 메모리, dream과 reflection
 
-`sky memory`와 `sky dream`은 CLI 안에서 agent runtime을 만들지 않고 실행 중인 데몬에 operation을 요청합니다. CLI는 operation ID를 첫 줄에 출력하고 기본적으로 완료까지 event stream을 지켜봅니다. `Ctrl-C`는 operation을 취소하지 않고 화면만 분리합니다. 처음부터 기다리지 않으려면 `--detach`를 사용합니다.
+`sky memory`, `sky dream`, `sky reflect`는 CLI 안에서 agent runtime을 만들지 않고 실행 중인 데몬에 operation을 요청합니다. CLI는 operation ID를 첫 줄에 출력하고 기본적으로 완료까지 event stream을 지켜봅니다. `Ctrl-C`는 operation을 취소하지 않고 화면만 분리합니다. 처음부터 기다리지 않으려면 `--detach`를 사용합니다.
 
 ```bash
 sky memory --detach
-sky dream --date 2026-08-01 --step summarize
+sky dream --date 2026-08-01 --step digest
+sky reflect --period weekly
 sky operation status <operation-id> --json
 sky operation watch <operation-id>
 ```
 
-`memory`와 `dream`은 합쳐서 한 번에 하나만 실행됩니다. 이미 실행 중이면 새 요청은 active operation ID와 함께 거부됩니다. 완료 record는 최대 100개이면서 완료 후 24시간 이내인 것만, event는 operation당 최근 1,000개만 데몬 메모리에 남습니다. 데몬을 재시작하면 operation registry는 복원되지 않습니다.
+메모리 계층은 SQLite `sky.db`의 `conversation_messages` + FTS5를 단일 L1 원천으로 삼아 4계층으로 동작합니다.
 
-`skyd`는 유효한 configuration이 준비되면 memory와 dream을 예약 실행합니다. Memory는 `*/5 * * * *`, dream은 `0 2 * * *`, 모두 `Asia/Seoul` 기준입니다. 30초 ticker가 절전이나 긴 operation 때문에 여러 memory occurrence를 놓쳐도 후속 실행은 한 번으로 합칩니다. Dream은 같은 tick의 memory보다 먼저 검사하며, 마지막 성공 target date 다음 날부터 어제까지 누락된 날짜를 오래된 순서로 한 번씩 실행합니다.
+- **L1 (Raw Archive & FTS5)**: `sky.db`의 영구 메시지 이력과 한국어·영어 FTS5 인덱스. 에이전트가 `search_history`, `read_history_window` 도구로 직접 조회합니다.
+- **L2 (Working State & Segment Handoff)**: `memory_policy = 'include'` 대화(메인 스레드 및 기억 포함 사이드챗)에 새 메시지가 쌓인 뒤 메인 스레드가 10분 이상 유휴 상태이거나 세그먼트 롤오버가 일어날 때 실행되어 `memory/_working.md`(Open Loops·Active Handoff·Decision Ledger)와 세그먼트 핸드오프 요약을 갱신합니다.
+- **L3 (Dream)**: 매일 `02:00` (`Asia/Seoul`)에 세그먼트 단위 Map(`digest`) → 일간 요약·지식 갱신(`synthesize`) → 모순 점검 및 `MEMORY.md` 6KB 정제(`tidy`) 3단계로 실행합니다.
+- **L4 (Reflection)**: 매주 월요일 `03:00` (`weekly`)과 매월 1일 `03:30` (`monthly`)에 다일간 패턴·장기 미해결 안건·볼트 정리를 수행해 `memory/episodes/weekly/`, `monthly/`를 작성합니다. 주간 회고에 체크인 메시지가 있으면 메인 스레드에 프로액티브로 전달됩니다.
 
-Dream의 전체 summarize·knowledge operation이 `succeeded`가 된 뒤에만 Sky home의 `maintenance-state.json` watermark가 원자적으로 전진합니다. 이 private state는 versioned JSON document이며 mode `0600`인 regular file이어야 합니다. 최초 state가 없을 때만 workspace의 가장 최근 due daily episode를 완료된 날짜로 bootstrap합니다. 이후에는 daily 파일 존재로 성공을 추론하지 않습니다. 실패, timeout 또는 active-operation 충돌은 watermark를 전진시키지 않고 5분 cooldown 뒤 재시도합니다.
+maintenance operation(`memory`, `dream`, `reflection`)은 합쳐서 한 번에 하나만 실행됩니다. 이미 실행 중이면 새 요청은 active operation ID와 함께 거부됩니다. 완료 record는 최대 100개이면서 완료 후 24시간 이내인 것만, event는 operation당 최근 1,000개만 데몬 메모리에 남습니다. 데몬을 재시작하면 operation registry는 복원되지 않습니다.
+
+Dream과 reflection의 각 실행이 `succeeded`가 된 뒤에만 Sky home의 `maintenance-state.json` watermark가 원자적으로 전진합니다. 이 private state는 versioned JSON document이며 mode `0600`인 regular file이어야 합니다. 실패, timeout 또는 active-operation 충돌은 watermark를 전진시키지 않고 5분 cooldown 뒤 재시도합니다.
 
 외부 cron을 사용하던 설치는 [전환과 rollback 절차](migrations.md#외부-cron에서-내장-스케줄러로-전환)를 따릅니다. 외부 cron과 내장 스케줄러가 같은 작업을 동시에 실행하면 안 됩니다.
 
-## 예약 리마인더 (네이티브 스케줄러)
+## 예약 리마인더와 프로액티브 깔때기
 
-예약된 리마인더는 Sky home의 `sky.db`에 저장되며 데몬의 30초 ticker가 실행합니다. 일회성 예약의 실행 또는 반복 예약의 회차마다 네이티브 대화(`source: "scheduled"`)가 생성되고 에이전트 응답이 `sky.db`에 영속 저장됩니다. 연결된 macOS·iOS 클라이언트는 WebSocket `shell_event`로 즉시 새 대화와 완료 알림을 수신하며, 오프라인이던 클라이언트는 다음 재연결 시 동기화됩니다. 사용자는 생성된 예약 대화에서 그대로 답장을 이어갈 수 있습니다.
+예약된 리마인더는 Sky home의 `sky.db`에 저장되며 데몬의 30초 ticker가 실행합니다. 모든 예약 리마인더는 기본적으로 싱글톤 메인 스레드(`threadStrategy: "main"`)로 전달됩니다.
 
-- 일회성 리마인더의 에이전트 실행 실패는 60초 간격으로 최대 3회 시도하며, 재시도는 같은 실행의 대화를 이어 씁니다.
-- 반복 예약은 실패를 기록한 뒤 다음 회차로 넘어가며, 데몬이 멈춰 있던 동안 놓친 회차는 건너뛰고 다음 예정 시각부터 실행합니다.
-- 기한이 지난 대기 상태의 일회성 예약은 데몬 재시작 후 실행합니다. 이미 실행하다 중단된 작업은 중복 실행 방지를 위해 stale-running 정책으로 실패 처리합니다.
-- 예약 목록 조회와 취소는 에이전트 도구(`list_scheduled`, `cancel_scheduled`) 또는 네이티브 앱의 운영 시트에서 수행할 수 있습니다.
+- **`deliveryMode: "direct"`**: LLM 호출 없이(0토큰) 예약 텍스트를 메인 스레드에 프로액티브 메시지로 기록하고 `main_pending_deltas`에 적재합니다.
+- **`deliveryMode: "agent"`**: 메인 세션을 건드리지 않는 격리된 워커 세션에서 점검·브리핑을 수행합니다. 전달할 내용이 없으면 `NOTHING_NEW` 또는 `SKIP`으로 조용히 종료하며, 알릴 내용이 있을 때만 메인 스레드에 결과를 기록하고 `main_pending_deltas`에 브리지를 남겨 사용자가 바로 이어서 답장할 수 있게 합니다.
+- 일회성 리마인더의 실행 실패는 60초 간격으로 최대 3회 시도하며, 반복 예약은 실패를 기록한 뒤 다음 회차로 넘어갑니다.
+- 예약 목록 조회와 취소는 에이전트 도구(`list_scheduled`, `cancel_scheduled`) 또는 네이티브 앱의 `예약 · 루틴` 화면에서 수행할 수 있습니다.

@@ -4,7 +4,8 @@ Pi coding agent 또는 Claude Agent SDK 기반 에이전트를 개인 Mac에서 
 
 - Mac mini의 `Sky.app`(로컬 호스트 모드) 또는 standalone `skyd` 데몬이 에이전트 런타임과 대화 저장소를 운영합니다.
 - MacBook Air의 `Sky.app`(원격 모드)과 iPhone의 iOS `Sky` 앱이 Tailscale로 호스트에 연결해 실시간 스트리밍 대화를 이어갑니다.
-- Workspace의 prompt와 memory 파일로 에이전트를 구성하고, 예약 리마인더와 memory·dream 작업을 데몬에서 자동 실행합니다.
+- 단일 메인 대화 스레드와 즉석 질문·분기를 위한 사이드챗 모델을 제공하며, 메인 스레드는 유휴 시간 기반 자동 세그먼트 롤오버와 3계층 프롬프트로 컨텍스트와 KV 캐시를 유지합니다.
+- Workspace의 prompt와 L1-L4 메모리 계층(`sky.db` FTS5, `_working.md`, 일간 dream, 주간·월간 reflection), 격리된 백그라운드 워커, 프로액티브 리마인더를 데몬에서 자동 실행합니다.
 - 앱 내 운영 시트와 CLI로 설정, 페어링된 기기, 진단, 실시간 로그를 관리합니다.
 
 ## 구성과 아키텍처
@@ -79,6 +80,7 @@ sky import-slack-dm
 | `sky import-slack-dm` | 기존 Slack DM 스레드를 로컬 대화 저장소로 일회성 가져오기 |
 | `sky logs --follow` | 실시간 로그 보기 |
 | `sky doctor` | 설치·설정·인증 metadata 진단 |
+| `sky memory` / `sky dream` / `sky reflect` | L2 작업 기억, L3 일간 dream, L4 주간·월간 reflection 수동 실행 |
 | `sky restart` | 데몬 재시작과 저장한 설정 적용 |
 | `sky update` | 최신 release로 standalone CLI/데몬 업데이트 |
 

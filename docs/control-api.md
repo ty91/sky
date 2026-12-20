@@ -39,7 +39,7 @@ curl --unix-socket "${SKY_HOME:-$HOME/.sky}/run/skyd.sock" http://localhost/host
 
 ### Maintenance operation (UDS)
 
-- `POST /operations`: `{"type":"memory"}` 또는 `{"type":"dream","date":"YYYY-MM-DD","step":"summarize|knowledge"}`를 받아 `202`와 operation ID를 반환합니다.
+- `POST /operations`: `{"type":"memory"}`, `{"type":"dream","date":"YYYY-MM-DD","step":"digest|synthesize|tidy"}`, 또는 `{"type":"reflection","period":"weekly|monthly","targetKey":"YYYY-Www|YYYY-MM"}`를 받아 `202`와 operation ID를 반환합니다.
 - `GET /operations/:id`: 상태, 입력, 시각, 결과 또는 오류 코드를 반환합니다.
 - `GET /operations/:id/events`: 완료될 때까지 `application/x-ndjson` event stream을 반환합니다.
 
@@ -70,8 +70,8 @@ curl --unix-socket "${SKY_HOME:-$HOME/.sky}/run/skyd.sock" http://localhost/host
 
 #### 2단계 구독 모델과 로그 스트림
 
-- **Shell 구독 (`subscribe_shell`)**: 연결 직후 대화 목록, 데몬 상태, 예약 작업 스냅샷(`shell_snapshot`)을 받고, 이후 대화 생성·수정·삭제, 턴 시작·완료·중단·실패, 예약 작업 변경(`shell_event`)을 실시간 수신합니다.
-- **Thread 구독 (`subscribe_thread` / `unsubscribe_thread`)**: 열린 대화(`conversationId`, 선택적 `afterSeq`, `limit`)의 메시지·활성 턴 스냅샷(`thread_snapshot`)을 받고, 해당 대화의 메시지 생성·갱신, `text_delta`, `tool_activity`, 턴 상태 이벤트(`thread_event`)만 수신합니다.
+- **Shell 구독 (`subscribe_shell`)**: 연결 직후 싱글톤 메인 대화(`mainConversation`), 사이드챗 목록(`sideChats`), 백그라운드 작업 목록(`activeTasks`), 데몬 상태, 예약 작업 스냅샷(`shell_snapshot`)을 받고, 이후 대화 생성·수정·삭제, 턴 시작·완료·중단·실패, 백그라운드 작업 갱신(`task_updated`), 예약 작업 변경(`shell_event`)을 실시간 수신합니다.
+- **Thread 구독 (`subscribe_thread` / `unsubscribe_thread`)**: 열린 대화(`conversationId`, 선택적 `afterSeq`, `limit`)의 메시지·활성 턴·대기 큐 스냅샷(`thread_snapshot`)을 받고, 해당 대화의 메시지 생성·갱신, `text_delta`, `tool_activity`, 큐·턴 상태 이벤트(`thread_event`)만 수신합니다. 클라이언트는 메인 스레드와 사이드챗을 동시에 구독할 수 있습니다.
 - **로그 구독 (`subscribe_logs` / `unsubscribe_logs`)**: 구조화 로그 이력(`logs_snapshot`)을 받은 뒤 새 로그(`log_record`)를 스트리밍합니다. cursor가 만료된 경우 최신 이력으로 복구하며 `expired: true`를 표시합니다.
 - **Keepalive**: 클라이언트의 `ping`에 서버가 `pong`과 `serverTime`으로 응답합니다.
 
@@ -81,7 +81,8 @@ curl --unix-socket "${SKY_HOME:-$HOME/.sky}/run/skyd.sock" http://localhost/host
 
 | 분류 | 지원 명령 |
 | --- | --- |
-| 대화·메시지 | `create_conversation`, `send_message`, `abort_turn`, `update_conversation`, `delete_conversation`, `mark_read` |
+| 메인·사이드챗·메시지 | `create_side_chat`, `create_conversation`, `send_message`, `update_queued_message`, `cancel_queued_message`, `promote_queued_message`, `abort_turn`, `update_conversation`, `delete_conversation`, `mark_read`, `promote_side_chat`, `rollover_main_segment`, `search_messages` |
+| 기억·백그라운드 작업 | `get_memory_overview`, `get_memory_file`, `list_background_tasks`, `cancel_background_task` |
 | 상태·설정·시크릿 | `get_status`, `get_configuration`, `patch_configuration`, `set_secret`, `delete_secret`, `get_prompts`, `get_diagnostics`, `request_restart`, `get_logs` |
 | 예약 작업 | `list_scheduled_jobs`, `cancel_scheduled_job` |
 | 기기·페어링 | `list_devices`, `revoke_device`, `create_pairing_code` |
