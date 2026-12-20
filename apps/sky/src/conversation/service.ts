@@ -13,6 +13,7 @@ import {
 import {
   createHostEventBus,
   type HostEventBus,
+  type QueuedMessageRecord,
   type ToolActivityStatus,
 } from './events.js';
 import { UnknownConversationError } from './store.js';
@@ -56,26 +57,55 @@ export type ActiveTurnState = {
   tools: ActiveToolActivity[];
 };
 
+export type MessageDispatchMode = 'queue' | 'steer';
+
 export type SendMessageInput = {
   conversationId: string;
   text: string;
   commandId?: string;
   attachmentIds?: string[];
+  mode?: MessageDispatchMode;
 };
 
 export type SendMessageResult =
   | {
       deduplicated: true;
+      queued?: false;
       userMessage: ChatMessageRecord;
       turnId?: string;
     }
   | {
+      deduplicated: true;
+      queued: true;
+      queuedMessage: QueuedMessageRecord;
+    }
+  | {
       deduplicated: false;
+      queued: true;
+      queuedMessage: QueuedMessageRecord;
+    }
+  | {
+      deduplicated: false;
+      queued?: false;
       userMessage: ChatMessageRecord;
       assistantMessageId: string;
       turnId: string;
       done: Promise<ConversationTurnResult>;
     };
+
+export type UpdateQueuedMessageInput = {
+  conversationId: string;
+  queuedMessageId: string;
+  text: string;
+  attachmentIds?: string[];
+};
+
+export type PromoteQueuedMessageResult = {
+  userMessage: ChatMessageRecord;
+  assistantMessageId: string;
+  turnId: string;
+  done: Promise<ConversationTurnResult>;
+};
 
 export type RunProactiveTurnInput = {
   conversationId?: string;
@@ -132,7 +162,14 @@ export type ConversationService = {
   markRead(id: string, seq: number): void;
   listMessages(conversationId: string, options?: ListMessagesOptions): ListMessagesPage;
   getActiveTurn(conversationId: string): ActiveTurnState | undefined;
+  listQueuedMessages(conversationId: string): QueuedMessageRecord[];
   sendMessage(input: SendMessageInput): SendMessageResult;
+  updateQueuedMessage(input: UpdateQueuedMessageInput): QueuedMessageRecord | undefined;
+  cancelQueuedMessage(conversationId: string, queuedMessageId: string): boolean;
+  promoteQueuedMessage(
+    conversationId: string,
+    queuedMessageId: string,
+  ): PromoteQueuedMessageResult | undefined;
   runProactiveTurn(input: RunProactiveTurnInput): Promise<RunProactiveTurnResult>;
   abortTurn(conversationId: string): Promise<boolean>;
   saveAttachment(input: SaveAttachmentInput): ConversationAttachmentRecord;
@@ -177,7 +214,140 @@ export function createConversationService(
   const eventBus = options.eventBus ?? createHostEventBus();
   const createTurnId = options.createTurnId ?? randomUUID;
   const activeTurns = new Map<string, ActiveTurnState>();
+  const queuedTurns = new Map<string, QueuedMessageRecord[]>();
   const pendingTurnAttachments = new Map<string, string[]>();
+
+  function cloneQueuedMessages(conversationId: string): QueuedMessageRecord[] {
+    const list = queuedTurns.get(conversationId);
+    if (!list || list.length === 0) return [];
+    return list.map((entry) => ({
+      ...entry,
+      attachmentIds: [...entry.attachmentIds],
+    }));
+  }
+
+  function publishQueueUpdated(conversationId: string): void {
+    eventBus.publish({
+      type: 'queue_updated',
+      conversationId,
+      queuedMessages: cloneQueuedMessages(conversationId),
+    });
+  }
+
+  function startMessageTurn(params: {
+    conversationId: string;
+    text: string;
+    commandId?: string;
+    attachmentIds?: string[];
+  }): PromoteQueuedMessageResult {
+    const lease = runtimeController?.lease('agent_turn');
+    if (runtimeController && !lease) {
+      throw new RuntimeDrainingError();
+    }
+
+    const turnId = createTurnId();
+    const userMessage = store.appendMessage({
+      conversationId: params.conversationId,
+      turnId,
+      ...(params.commandId !== undefined ? { commandId: params.commandId } : {}),
+      role: 'user',
+      status: 'completed',
+      content: params.text,
+    });
+
+    const resolvedAttachments: ConversationAttachmentRecord[] = [];
+    if (params.attachmentIds && params.attachmentIds.length > 0) {
+      store.attachToMessage(params.attachmentIds, userMessage.id);
+      for (const attachmentId of params.attachmentIds) {
+        const record = store.getAttachment(attachmentId);
+        if (record && record.conversationId === params.conversationId) {
+          resolvedAttachments.push(record);
+        }
+      }
+    }
+
+    eventBus.publish({
+      type: 'message_created',
+      conversationId: params.conversationId,
+      message: userMessage,
+    });
+    publishConversationUpserted(params.conversationId);
+
+    const assistantMessage = store.appendMessage({
+      conversationId: params.conversationId,
+      turnId,
+      role: 'assistant',
+      status: 'streaming',
+      content: '',
+    });
+
+    eventBus.publish({
+      type: 'turn_started',
+      conversationId: params.conversationId,
+      turnId,
+      assistantMessageId: assistantMessage.id,
+    });
+    eventBus.publish({
+      type: 'message_created',
+      conversationId: params.conversationId,
+      message: assistantMessage,
+    });
+
+    const agent = agentConfigFactory({
+      conversationId: params.conversationId,
+      turnId,
+      saveTurnAttachment: (file) => saveTurnAttachmentInternal(params.conversationId, file),
+    });
+
+    const agentPrompt = buildPromptWithAttachments(params.text, resolvedAttachments);
+    const done = executeTurnInBackground({
+      conversationId: params.conversationId,
+      turnId,
+      assistantMessageId: assistantMessage.id,
+      agentPrompt,
+      transcriptUserText: params.text,
+      agent,
+      lease,
+    });
+
+    return {
+      userMessage,
+      assistantMessageId: assistantMessage.id,
+      turnId,
+      done,
+    };
+  }
+
+  function drainNextQueuedTurn(conversationId: string): void {
+    if (activeTurns.has(conversationId)) return;
+    if (!store.get(conversationId)) {
+      queuedTurns.delete(conversationId);
+      return;
+    }
+    const queue = queuedTurns.get(conversationId);
+    if (!queue || queue.length === 0) return;
+
+    const next = queue.shift()!;
+    if (queue.length === 0) {
+      queuedTurns.delete(conversationId);
+    }
+
+    try {
+      const started = startMessageTurn({
+        conversationId,
+        text: next.text,
+        ...(next.commandId !== undefined ? { commandId: next.commandId } : {}),
+        ...(next.attachmentIds.length > 0 ? { attachmentIds: next.attachmentIds } : {}),
+      });
+      publishQueueUpdated(conversationId);
+      void started.done.catch(() => undefined);
+    } catch {
+      const current = queuedTurns.get(conversationId) ?? [];
+      current.unshift(next);
+      queuedTurns.set(conversationId, current);
+      publishQueueUpdated(conversationId);
+    }
+  }
 
   function getListItem(id: string): ConversationListItem | undefined {
     if (!store.get(id)) return undefined;
@@ -270,6 +440,7 @@ export function createConversationService(
     }
 
     return (async (): Promise<ConversationTurnResult> => {
+      let shouldDrainQueue = false;
       try {
         const result = await conversationManager.runTurn(conversationId, agent, agentPrompt, {
           onTextDelta: (delta) => {
@@ -343,6 +514,7 @@ export function createConversationService(
           });
           if (activeTurns.get(conversationId)?.turnId === turnId) {
             activeTurns.delete(conversationId);
+            shouldDrainQueue = true;
           }
           if (updated) {
             eventBus.publish({ type: 'message_updated', conversationId, message: updated });
@@ -419,6 +591,9 @@ export function createConversationService(
           activeTurns.delete(conversationId);
         }
         lease?.release();
+        if (shouldDrainQueue) {
+          drainNextQueuedTurn(conversationId);
+        }
       }
     })();
   }
@@ -458,6 +633,7 @@ export function createConversationService(
       const deleted = store.deleteConversation(id);
       if (deleted) {
         activeTurns.delete(id);
+        queuedTurns.delete(id);
         for (const attachment of attachments) {
           if (isInsideDirectory(skyHome.attachmentsDir, attachment.storagePath)) {
             rmSync(attachment.storagePath, { force: true });
@@ -486,6 +662,10 @@ export function createConversationService(
       };
     },
 
+    listQueuedMessages(conversationId) {
+      return cloneQueuedMessages(conversationId);
+    },
+
     sendMessage(input) {
       if (!store.get(input.conversationId)) {
         throw new UnknownConversationError(input.conversationId);
@@ -496,89 +676,126 @@ export function createConversationService(
         if (existing) {
           return {
             deduplicated: true,
+            queued: false,
             userMessage: existing,
             ...(existing.turnId !== undefined ? { turnId: existing.turnId } : {}),
           };
         }
-      }
-
-      const lease = runtimeController?.lease('agent_turn');
-      if (runtimeController && !lease) {
-        throw new RuntimeDrainingError();
-      }
-
-      const turnId = createTurnId();
-      const userMessage = store.appendMessage({
-        conversationId: input.conversationId,
-        turnId,
-        ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
-        role: 'user',
-        status: 'completed',
-        content: input.text,
-      });
-
-      const resolvedAttachments: ConversationAttachmentRecord[] = [];
-      if (input.attachmentIds && input.attachmentIds.length > 0) {
-        store.attachToMessage(input.attachmentIds, userMessage.id);
-        for (const attachmentId of input.attachmentIds) {
-          const record = store.getAttachment(attachmentId);
-          if (record && record.conversationId === input.conversationId) {
-            resolvedAttachments.push(record);
-          }
+        const existingQueued = queuedTurns
+          .get(input.conversationId)
+          ?.find((entry) => entry.commandId === input.commandId);
+        if (existingQueued) {
+          return {
+            deduplicated: true,
+            queued: true,
+            queuedMessage: {
+              ...existingQueued,
+              attachmentIds: [...existingQueued.attachmentIds],
+            },
+          };
         }
       }
 
-      eventBus.publish({
-        type: 'message_created',
-        conversationId: input.conversationId,
-        message: userMessage,
-      });
-      publishConversationUpserted(input.conversationId);
+      if (activeTurns.has(input.conversationId) && input.mode !== 'steer') {
+        const queuedMessage: QueuedMessageRecord = {
+          id: randomUUID(),
+          conversationId: input.conversationId,
+          ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
+          text: input.text,
+          attachmentIds: [...(input.attachmentIds ?? [])],
+          createdAt: Date.now(),
+        };
+        const queue = queuedTurns.get(input.conversationId) ?? [];
+        queue.push(queuedMessage);
+        queuedTurns.set(input.conversationId, queue);
+        publishQueueUpdated(input.conversationId);
+        return {
+          deduplicated: false,
+          queued: true,
+          queuedMessage: {
+            ...queuedMessage,
+            attachmentIds: [...queuedMessage.attachmentIds],
+          },
+        };
+      }
 
-      const assistantMessage = store.appendMessage({
+      const started = startMessageTurn({
         conversationId: input.conversationId,
-        turnId,
-        role: 'assistant',
-        status: 'streaming',
-        content: '',
-      });
-
-      eventBus.publish({
-        type: 'turn_started',
-        conversationId: input.conversationId,
-        turnId,
-        assistantMessageId: assistantMessage.id,
-      });
-      eventBus.publish({
-        type: 'message_created',
-        conversationId: input.conversationId,
-        message: assistantMessage,
-      });
-
-      const agent = agentConfigFactory({
-        conversationId: input.conversationId,
-        turnId,
-        saveTurnAttachment: (file) => saveTurnAttachmentInternal(input.conversationId, file),
-      });
-
-      const agentPrompt = buildPromptWithAttachments(input.text, resolvedAttachments);
-      const done = executeTurnInBackground({
-        conversationId: input.conversationId,
-        turnId,
-        assistantMessageId: assistantMessage.id,
-        agentPrompt,
-        transcriptUserText: input.text,
-        agent,
-        lease,
+        text: input.text,
+        ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
+        ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
       });
 
       return {
         deduplicated: false,
-        userMessage,
-        assistantMessageId: assistantMessage.id,
-        turnId,
-        done,
+        queued: false,
+        ...started,
       };
+    },
+
+    updateQueuedMessage(input) {
+      if (!store.get(input.conversationId)) {
+        throw new UnknownConversationError(input.conversationId);
+      }
+      const queue = queuedTurns.get(input.conversationId);
+      if (!queue) return undefined;
+      const entry = queue.find((item) => item.id === input.queuedMessageId);
+      if (!entry) return undefined;
+      entry.text = input.text;
+      if (input.attachmentIds !== undefined) {
+        entry.attachmentIds = [...input.attachmentIds];
+      }
+      publishQueueUpdated(input.conversationId);
+      return {
+        ...entry,
+        attachmentIds: [...entry.attachmentIds],
+      };
+    },
+
+    cancelQueuedMessage(conversationId, queuedMessageId) {
+      if (!store.get(conversationId)) {
+        throw new UnknownConversationError(conversationId);
+      }
+      const queue = queuedTurns.get(conversationId);
+      if (!queue) return false;
+      const index = queue.findIndex((item) => item.id === queuedMessageId);
+      if (index === -1) return false;
+      queue.splice(index, 1);
+      if (queue.length === 0) {
+        queuedTurns.delete(conversationId);
+      }
+      publishQueueUpdated(conversationId);
+      return true;
+    },
+
+    promoteQueuedMessage(conversationId, queuedMessageId) {
+      if (!store.get(conversationId)) {
+        throw new UnknownConversationError(conversationId);
+      }
+      const queue = queuedTurns.get(conversationId);
+      if (!queue) return undefined;
+      const index = queue.findIndex((item) => item.id === queuedMessageId);
+      if (index === -1) return undefined;
+      const [entry] = queue.splice(index, 1);
+      if (queue.length === 0) {
+        queuedTurns.delete(conversationId);
+      }
+      try {
+        const started = startMessageTurn({
+          conversationId,
+          text: entry.text,
+          ...(entry.commandId !== undefined ? { commandId: entry.commandId } : {}),
+          ...(entry.attachmentIds.length > 0 ? { attachmentIds: entry.attachmentIds } : {}),
+        });
+        publishQueueUpdated(conversationId);
+        return started;
+      } catch (error) {
+        const restored = queuedTurns.get(conversationId) ?? [];
+        restored.splice(Math.min(index, restored.length), 0, entry);
+        queuedTurns.set(conversationId, restored);
+        publishQueueUpdated(conversationId);
+        throw error;
+      }
     },
 
     async runProactiveTurn(input) {

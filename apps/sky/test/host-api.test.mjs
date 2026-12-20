@@ -1015,3 +1015,143 @@ test('sky pair CLI prints pairing code in JSON and human modes and exchanges cle
     await rm(homeDir, { recursive: true, force: true });
   }
 });
+
+test('Host WebSocket supports queue, edit, cancel, promote, and steer commands with queue_updated and thread_snapshot', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-host-queue-'));
+  await prepareConfiguredHome(homeDir);
+
+  const seenPrompts = [];
+  let releaseCurrent;
+  const daemon = await startSkyd({
+    homeDir,
+    hostApi: { host: '127.0.0.1', port: 0, detectMagicDnsName: async () => null },
+    runtimeDependencies: {
+      createSession: createFakeSessionFactory(
+        async (text, emit) => {
+          seenPrompts.push(text);
+          emit({ type: 'text_delta', delta: `echo:${text}` });
+          await new Promise((resolve) => {
+            releaseCurrent = resolve;
+          });
+          emit({ type: 'assistant_message', text: `echo:${text}` });
+          emit({ type: 'turn_end', text: `echo:${text}` });
+        },
+        {
+          onAbort: async () => {
+            releaseCurrent?.();
+          },
+        },
+      ),
+    },
+  });
+
+  try {
+    await waitForRuntimeReady(daemon);
+    const localGrant = await provisionHostLocalToken(daemon.paths.socketFile, {
+      name: 'Queue Mac',
+    });
+    const wsUrl = `ws://127.0.0.1:${daemon.hostApi.port}/v1/ws`;
+    const clientA = await connectWs(wsUrl, { authorization: `Bearer ${localGrant.token}` });
+    await clientA.nextFrame((frame) => frame.type === 'hello');
+
+    const created = await clientA.sendCommand('c-1', 'create_conversation', { title: 'Queue test' });
+    assert.equal(created.ok, true);
+    const convId = created.result.id;
+
+    clientA.ws.send(JSON.stringify({ type: 'subscribe_thread', conversationId: convId }));
+    const initialSnap = await clientA.nextFrame((frame) => frame.type === 'thread_snapshot');
+    assert.deepEqual(initialSnap.queuedMessages, []);
+
+    const firstRes = await clientA.sendCommand('m-1', 'send_message', {
+      conversationId: convId,
+      text: 'first-turn',
+    });
+    assert.equal(firstRes.ok, true);
+    assert.equal(firstRes.result.queued, false);
+    while (seenPrompts.length < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    const q1Res = await clientA.sendCommand('m-2', 'send_message', {
+      conversationId: convId,
+      text: 'queued-one',
+      mode: 'queue',
+    });
+    assert.equal(q1Res.ok, true);
+    assert.equal(q1Res.result.queued, true);
+    const q1Id = q1Res.result.queuedMessage.id;
+
+    const qEvent = await clientA.nextFrame(
+      (frame) => frame.type === 'thread_event' && frame.event.type === 'queue_updated',
+    );
+    assert.equal(qEvent.event.queuedMessages.length, 1);
+    assert.equal(qEvent.event.queuedMessages[0].text, 'queued-one');
+
+    const updateRes = await clientA.sendCommand('u-1', 'update_queued_message', {
+      conversationId: convId,
+      queuedMessageId: q1Id,
+      text: 'queued-one-edited',
+    });
+    assert.equal(updateRes.ok, true);
+    assert.equal(updateRes.result.queuedMessage.text, 'queued-one-edited');
+
+    const clientB = await connectWs(wsUrl, { authorization: `Bearer ${localGrant.token}` });
+    await clientB.nextFrame((frame) => frame.type === 'hello');
+    clientB.ws.send(JSON.stringify({ type: 'subscribe_thread', conversationId: convId }));
+    const snapB = await clientB.nextFrame((frame) => frame.type === 'thread_snapshot');
+    assert.equal(snapB.queuedMessages.length, 1);
+    assert.equal(snapB.queuedMessages[0].text, 'queued-one-edited');
+
+    const q2Res = await clientA.sendCommand('m-3', 'send_message', {
+      conversationId: convId,
+      text: 'queued-two',
+      mode: 'queue',
+    });
+    assert.equal(q2Res.ok, true);
+    const q2Id = q2Res.result.queuedMessage.id;
+
+    const cancelRes = await clientA.sendCommand('x-1', 'cancel_queued_message', {
+      conversationId: convId,
+      queuedMessageId: q2Id,
+    });
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.result.cancelled, true);
+
+    const promoteRes = await clientA.sendCommand('p-1', 'promote_queued_message', {
+      conversationId: convId,
+      queuedMessageId: q1Id,
+    });
+    assert.equal(promoteRes.ok, true);
+    assert.equal(promoteRes.result.userMessage.content, 'queued-one-edited');
+
+    while (seenPrompts.length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    const steerRes = await clientA.sendCommand('s-1', 'send_message', {
+      conversationId: convId,
+      text: 'steered-message',
+      mode: 'steer',
+    });
+    assert.equal(steerRes.ok, true);
+    assert.equal(steerRes.result.queued, false);
+
+    while (seenPrompts.length < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    releaseCurrent?.();
+    await clientA.nextFrame(
+      (frame) =>
+        frame.type === 'thread_event' &&
+        frame.event.type === 'turn_completed' &&
+        frame.event.turnId === steerRes.result.turnId,
+    );
+    assert.deepEqual(seenPrompts, ['first-turn', 'queued-one-edited', 'steered-message']);
+
+    clientA.ws.close();
+    clientB.ws.close();
+  } finally {
+    await daemon.close();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});

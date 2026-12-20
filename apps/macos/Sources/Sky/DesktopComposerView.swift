@@ -17,13 +17,20 @@ struct DesktopComposerView: View {
 
     @Binding var draftText: String
     @Binding var pendingAttachments: [ComposerPendingAttachment]
+    var editingAttachments: [ConversationAttachment] = []
+    var isEditingQueuedMessage: Bool = false
+    var focusNonce: Int = 0
     let activeModel: String?
     let isRunning: Bool
     let isDisabled: Bool
     let onSelectModel: (String?) -> Void
-    let onSend: () -> Void
+    let onSend: (MessageDispatchMode) -> Void
+    var onSaveQueuedEdit: ((Bool) -> Void)? = nil
+    var onCancelQueuedEdit: (() -> Void)? = nil
+    var onRemoveEditingAttachment: ((String) -> Void)? = nil
     let onAbort: () -> Void
 
+    @StateObject private var commandKeyObserver = CommandKeyObserver()
     @State private var editorHeight: CGFloat = 24
     @State private var isShowingFileImporter = false
     @State private var isShowingCustomModelAlert = false
@@ -41,7 +48,36 @@ struct DesktopComposerView: View {
         !isDisabled && (
             !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !pendingAttachments.isEmpty
+                || !editingAttachments.isEmpty
         )
+    }
+
+    private var hasAnyAttachments: Bool {
+        !editingAttachments.isEmpty || !pendingAttachments.isEmpty
+    }
+
+    private var primaryButtonIconName: String {
+        if isEditingQueuedMessage {
+            return commandKeyObserver.isCommandPressed ? "arrow.turn.up.right" : "checkmark"
+        }
+        if isRunning {
+            return commandKeyObserver.isCommandPressed ? "arrow.turn.up.right" : "text.badge.plus"
+        }
+        return "arrow.up"
+    }
+
+    private var primaryButtonHelpText: String {
+        if isEditingQueuedMessage {
+            return commandKeyObserver.isCommandPressed
+                ? "수정 후 바로 보내기 (⌘↵)"
+                : "수정 저장 (↵) · ⌘↵ 바로 보내기"
+        }
+        if isRunning {
+            return commandKeyObserver.isCommandPressed
+                ? "바로 끼어들기 (⌘↵)"
+                : "대기열에 추가 (↵) · ⌘+클릭 또는 ⌘↵ 끼어들기"
+        }
+        return "보내기 (↵)"
     }
 
     private var modelChoices: [String] {
@@ -78,9 +114,35 @@ struct DesktopComposerView: View {
     var body: some View {
         VStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
-                if !pendingAttachments.isEmpty {
+                if hasAnyAttachments {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
+                            ForEach(editingAttachments) { item in
+                                HStack(spacing: 5) {
+                                    Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(SkyPalette.secondaryInk)
+                                    Text(item.filename)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(SkyPalette.primaryInk)
+                                        .lineLimit(1)
+                                    Button {
+                                        onRemoveEditingAttachment?(item.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(SkyPalette.secondaryInk)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(SkyPalette.subtleFill)
+                                )
+                            }
+
                             ForEach(pendingAttachments) { item in
                                 HStack(spacing: 5) {
                                     Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
@@ -113,46 +175,37 @@ struct DesktopComposerView: View {
                     }
                 }
 
-                ZStack(alignment: .topLeading) {
-                    if draftText.isEmpty {
-                        Text("메시지를 입력하세요")
-                            .font(.system(size: 14))
-                            .foregroundStyle(SkyPalette.tertiaryInk)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 14)
-                            .allowsHitTesting(false)
-                    }
-
-                    SkyPromptTextView(
-                        text: $draftText,
-                        measuredHeight: $editorHeight,
-                        isEditable: !isDisabled,
-                        onSubmit: {
-                            if canSend && !isRunning {
-                                onSend()
-                            }
-                        },
-                        onEscape: {
-                            if isRunning {
-                                onAbort()
-                            }
-                        },
-                        onPasteImage: { imageData in
-                            let index = pendingAttachments.count + 1
-                            pendingAttachments.append(
-                                ComposerPendingAttachment(
-                                    filename: "image-\(index).png",
-                                    mimeType: "image/png",
-                                    data: imageData
-                                )
-                            )
+                SkyPromptTextView(
+                    text: $draftText,
+                    measuredHeight: $editorHeight,
+                    placeholder: "메시지를 입력하세요",
+                    isEditable: !isDisabled,
+                    focusNonce: focusNonce,
+                    onSubmit: { mode in
+                        handleSubmit(mode: mode)
+                    },
+                    onEscape: {
+                        if isEditingQueuedMessage {
+                            onCancelQueuedEdit?()
+                        } else if isRunning {
+                            onAbort()
                         }
-                    )
-                    .frame(height: max(26, min(editorHeight, 168)))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                    .padding(.bottom, 6)
-                }
+                    },
+                    onPasteImage: { imageData in
+                        let index = pendingAttachments.count + 1
+                        pendingAttachments.append(
+                            ComposerPendingAttachment(
+                                filename: "image-\(index).png",
+                                mimeType: "image/png",
+                                data: imageData
+                            )
+                        )
+                    }
+                )
+                .frame(height: max(26, min(editorHeight, 168)))
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
 
                 HStack(spacing: 8) {
                     Button {
@@ -172,7 +225,14 @@ struct DesktopComposerView: View {
 
                     modelPickerMenu
 
-                    if isRunning {
+                    if isEditingQueuedMessage {
+                        Button("취소") {
+                            onCancelQueuedEdit?()
+                        }
+                        .buttonStyle(SkyPillButtonStyle())
+                    }
+
+                    if isRunning && !canSend && !isEditingQueuedMessage {
                         Button(action: onAbort) {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: 11, weight: .bold))
@@ -181,11 +241,14 @@ struct DesktopComposerView: View {
                                 .background(Circle().fill(SkyPalette.statusRed))
                         }
                         .buttonStyle(.plain)
-                        .help("중단")
+                        .help("중단 (Esc)")
                     } else {
-                        Button(action: onSend) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 14, weight: .semibold))
+                        Button {
+                            let commandHeld = NSEvent.modifierFlags.contains(.command)
+                            handleSubmit(mode: commandHeld ? .steer : .queue)
+                        } label: {
+                            Image(systemName: primaryButtonIconName)
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(SkyPalette.primaryButtonForeground)
                                 .frame(width: 32, height: 32)
                                 .background(
@@ -195,7 +258,7 @@ struct DesktopComposerView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canSend)
-                        .help("보내기")
+                        .help(primaryButtonHelpText)
                     }
                 }
                 .padding(.horizontal, 11)
@@ -338,6 +401,15 @@ struct DesktopComposerView: View {
         .padding(.horizontal, 10)
     }
 
+    private func handleSubmit(mode: MessageDispatchMode) {
+        guard canSend else { return }
+        if isEditingQueuedMessage {
+            onSaveQueuedEdit?(mode == .steer)
+        } else {
+            onSend(mode)
+        }
+    }
+
     private func loadSelectedFiles(_ urls: [URL]) {
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -385,10 +457,120 @@ struct DesktopComposerView: View {
     }
 }
 
+@MainActor
+private final class CommandKeyObserver: ObservableObject {
+    @Published private(set) var isCommandPressed = false
+    nonisolated(unsafe) private var flagsMonitor: Any?
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+
+    init() {
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let pressed = event.modifierFlags.contains(.command)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.isCommandPressed != pressed {
+                    self.isCommandPressed = pressed
+                }
+            }
+            return event
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isCommandPressed = false
+            }
+        }
+    }
+
+    deinit {
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
+    }
+}
+
 private final class ComposerNSTextView: NSTextView {
-    var onSubmit: (() -> Void)?
+    var onSubmit: ((MessageDispatchMode) -> Void)?
     var onEscape: (() -> Void)?
     var onPasteImage: ((Data) -> Void)?
+    var placeholderText: String = "" {
+        didSet {
+            if oldValue != placeholderText {
+                needsDisplay = true
+            }
+        }
+    }
+    var placeholderColor: NSColor = NSColor.placeholderTextColor {
+        didSet {
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), !placeholderText.isEmpty else { return }
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        let extraY = layoutManager?.extraLineFragmentRect.minY ?? 0
+        let drawRect = NSRect(
+            x: origin.x + padding,
+            y: origin.y + extraY,
+            width: max(0, bounds.width - origin.x * 2 - padding * 2),
+            height: max(0, bounds.height - origin.y * 2 - extraY)
+        )
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font ?? NSFont.systemFont(ofSize: 14, weight: .regular),
+            .foregroundColor: placeholderColor,
+            .paragraphStyle: paragraphStyle,
+        ]
+        NSAttributedString(string: placeholderText, attributes: attributes).draw(in: drawRect)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self {
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            let modifiers = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .subtracting([.numericPad, .function, .capsLock])
+            if isReturn && modifiers == .command {
+                if hasMarkedText() {
+                    unmarkText()
+                    didChangeText()
+                }
+                onSubmit?(.steer)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if hasMarkedText() {
@@ -398,13 +580,19 @@ private final class ComposerNSTextView: NSTextView {
 
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn {
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let modifiers = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .subtracting([.numericPad, .function, .capsLock])
             if modifiers.contains(.shift) || modifiers.contains(.option) {
                 insertNewline(nil)
                 return
             }
-            if modifiers.isEmpty || modifiers == .numericPad {
-                onSubmit?()
+            if modifiers == .command {
+                onSubmit?(.steer)
+                return
+            }
+            if modifiers.isEmpty {
+                onSubmit?(.queue)
                 return
             }
         }
@@ -434,8 +622,10 @@ private final class ComposerNSTextView: NSTextView {
 private struct SkyPromptTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
+    let placeholder: String
     let isEditable: Bool
-    let onSubmit: () -> Void
+    let focusNonce: Int
+    let onSubmit: (MessageDispatchMode) -> Void
     let onEscape: () -> Void
     let onPasteImage: (Data) -> Void
 
@@ -462,10 +652,15 @@ private struct SkyPromptTextView: NSViewRepresentable {
         textView.font = NSFont.systemFont(ofSize: 14, weight: .regular)
         textView.textColor = NSColor.labelColor
         textView.insertionPointColor = NSColor.labelColor
+        textView.placeholderText = placeholder
+        textView.placeholderColor = SkyPalette.tertiaryInkNSColor
         textView.textContainerInset = NSSize(width: 2, height: 2)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
+        textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(
             width: scrollView.contentSize.width,
@@ -478,6 +673,7 @@ private struct SkyPromptTextView: NSViewRepresentable {
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.lastFocusNonce = focusNonce
         return scrollView
     }
 
@@ -486,13 +682,31 @@ private struct SkyPromptTextView: NSViewRepresentable {
         guard let textView = context.coordinator.textView else { return }
 
         textView.isEditable = isEditable
+        textView.placeholderText = placeholder
+        textView.placeholderColor = SkyPalette.tertiaryInkNSColor
         textView.onSubmit = onSubmit
         textView.onEscape = onEscape
         textView.onPasteImage = onPasteImage
 
+        let contentWidth = scrollView.contentSize.width
+        if contentWidth > 0 && abs(textView.frame.width - contentWidth) > 0.5 {
+            textView.frame.size.width = contentWidth
+            context.coordinator.recalculateHeight()
+        }
+
         if textView.string != text && !textView.hasMarkedText() {
             textView.string = text
+            textView.needsDisplay = true
             context.coordinator.recalculateHeight()
+        }
+
+        if context.coordinator.lastFocusNonce != focusNonce {
+            context.coordinator.lastFocusNonce = focusNonce
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+                let end = (textView.string as NSString).length
+                textView.setSelectedRange(NSRange(location: end, length: 0))
+            }
         }
     }
 
@@ -500,6 +714,7 @@ private struct SkyPromptTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: SkyPromptTextView
         weak var textView: ComposerNSTextView?
+        var lastFocusNonce: Int = 0
 
         init(parent: SkyPromptTextView) {
             self.parent = parent
@@ -508,6 +723,7 @@ private struct SkyPromptTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
             parent.text = textView.string
+            textView.needsDisplay = true
             recalculateHeight()
         }
 

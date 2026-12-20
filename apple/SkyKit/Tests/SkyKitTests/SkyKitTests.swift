@@ -370,7 +370,7 @@ final class SkyKitTests: XCTestCase {
         }
         """
         let threadFrame = try decoder.decode(SkyServerFrame.self, from: Data(threadSnapshotJSON.utf8))
-        guard case .threadSnapshot(let cid, let msgs, let hasMore, let oldest, let latest, let activeTurn) = threadFrame else {
+        guard case .threadSnapshot(let cid, let msgs, let hasMore, let oldest, let latest, let activeTurn, let queuedMessages) = threadFrame else {
             return XCTFail("Expected threadSnapshot")
         }
         XCTAssertEqual(cid, "conv-1")
@@ -379,6 +379,7 @@ final class SkyKitTests: XCTestCase {
         XCTAssertEqual(oldest, 1)
         XCTAssertEqual(latest, 1)
         XCTAssertEqual(activeTurn?.text, "진행 중")
+        XCTAssertTrue(queuedMessages.isEmpty)
 
         let threadEventJSON = """
         {
@@ -884,5 +885,132 @@ final class SkyKitTests: XCTestCase {
         XCTAssertEqual(store.loadAllProfiles(), [second])
         XCTAssertEqual(store.loadProfile(), second)
         XCTAssertNil(try store.loadToken(for: first))
+    }
+
+    @MainActor
+    func testAppStoreQueueAndSteerTransitions() async throws {
+        let recordedCommands = MockCommandRecorder()
+        let session = MockWebSocketSession { command, payload in
+            await recordedCommands.record(command: command, payload: payload)
+            switch command {
+            case "send_message":
+                let mode = payload["mode"]
+                if mode == .string("queue") {
+                    return .object([
+                        "deduplicated": .bool(false),
+                        "queued": .bool(true),
+                        "queuedMessage": .object([
+                            "id": .string("q-1"),
+                            "conversationId": .string("conv-1"),
+                            "text": payload["text"] ?? .string(""),
+                            "attachments": .array([]),
+                            "createdAt": .int(1_700_000_010_000),
+                        ]),
+                    ])
+                }
+                return .object([
+                    "deduplicated": .bool(false),
+                    "queued": .bool(false),
+                    "userMessage": .object([
+                        "seq": .int(3),
+                        "id": .string("msg-3"),
+                        "conversationId": .string("conv-1"),
+                        "turnId": .string("turn-2"),
+                        "role": .string("user"),
+                        "status": .string("completed"),
+                        "content": payload["text"] ?? .string(""),
+                        "createdAt": .int(1_700_000_020_000),
+                        "updatedAt": .int(1_700_000_020_000),
+                        "attachments": .array([]),
+                    ]),
+                    "assistantMessageId": .string("msg-4"),
+                    "turnId": .string("turn-2"),
+                ])
+            case "update_queued_message":
+                return .object([
+                    "queuedMessage": .object([
+                        "id": .string("q-1"),
+                        "conversationId": .string("conv-1"),
+                        "text": payload["text"] ?? .string(""),
+                        "attachments": .array([]),
+                        "createdAt": .int(1_700_000_010_000),
+                    ]),
+                ])
+            case "cancel_queued_message":
+                return .object(["cancelled": .bool(true)])
+            default:
+                return .object([:])
+            }
+        }
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.3.0",
+            deviceId: "dev-1",
+            latestSeq: 2
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+
+        store.applyServerFrame(.threadEvent(
+            conversationId: "conv-1",
+            event: .turnStarted(conversationId: "conv-1", turnId: "turn-1", assistantMessageId: "msg-2")
+        ))
+        store.applyServerFrame(.threadEvent(
+            conversationId: "conv-1",
+            event: .textDelta(conversationId: "conv-1", turnId: "turn-1", messageId: "msg-2", delta: "이전 응답")
+        ))
+        XCTAssertEqual(store.streamingTextByConversation["conv-1"], "이전 응답")
+
+        await store.sendMessage(conversationId: "conv-1", text: "대기 메시지", mode: .queue)
+        XCTAssertEqual(store.queuedMessagesByConversation["conv-1"]?.map(\.text), ["대기 메시지"])
+
+        _ = await store.updateQueuedMessage(conversationId: "conv-1", queuedMessageId: "q-1", text: "수정된 대기 메시지")
+        XCTAssertEqual(store.queuedMessagesByConversation["conv-1"]?.map(\.text), ["수정된 대기 메시지"])
+
+        await store.sendMessage(conversationId: "conv-1", text: "끼어들기", mode: .steer)
+        store.applyServerFrame(.threadEvent(
+            conversationId: "conv-1",
+            event: .turnStarted(conversationId: "conv-1", turnId: "turn-2", assistantMessageId: "msg-4")
+        ))
+        XCTAssertEqual(store.activeTurns["conv-1"]?.turnId, "turn-2")
+        XCTAssertEqual(store.streamingTextByConversation["conv-1"], "")
+
+        store.applyServerFrame(.threadEvent(
+            conversationId: "conv-1",
+            event: .turnInterrupted(conversationId: "conv-1", turnId: "turn-1", messageId: "msg-2")
+        ))
+        XCTAssertEqual(store.activeTurns["conv-1"]?.turnId, "turn-2")
+
+        store.applyServerFrame(.threadEvent(
+            conversationId: "conv-1",
+            event: .textDelta(conversationId: "conv-1", turnId: "turn-2", messageId: "msg-4", delta: "새 응답")
+        ))
+        XCTAssertEqual(store.streamingTextByConversation["conv-1"], "새 응답")
+
+        await store.cancelQueuedMessage(conversationId: "conv-1", queuedMessageId: "q-1")
+        XCTAssertNil(store.queuedMessagesByConversation["conv-1"])
+
+        let commands = await recordedCommands.all()
+        XCTAssertEqual(commands.map(\.0), ["send_message", "update_queued_message", "send_message", "cancel_queued_message"])
+        XCTAssertEqual(commands[0].1["mode"], .string("queue"))
+        XCTAssertEqual(commands[2].1["mode"], .string("steer"))
+    }
+}
+
+private actor MockCommandRecorder {
+    private var entries: [(String, [String: JSONValue])] = []
+
+    func record(command: String, payload: [String: JSONValue]) {
+        entries.append((command, payload))
+    }
+
+    func all() -> [(String, [String: JSONValue])] {
+        entries
     }
 }

@@ -486,3 +486,198 @@ test('Claude and Pi backends emit tool_start and tool_end events', async () => {
     { type: 'tool_end', toolCallId: 'pi-t1', toolName: 'bash', isError: true },
   ]);
 });
+
+test('ConversationService queues follow-ups, drains FIFO on completion, and supports edit/cancel', async () => {
+  const { rootDir, skyHome } = createTempSkyHome();
+  const store = openConversationStore(skyHome);
+  const eventBus = createHostEventBus();
+  const events = [];
+  eventBus.subscribe((event) => events.push(event));
+
+  const seenPrompts = [];
+  const releases = [];
+  const manager = createConversationManager({
+    defaultCwd: skyHome.workspaceDir,
+    store,
+    createSession: createFakeSessionFactory(async (text, emit) => {
+      seenPrompts.push(text);
+      await new Promise((resolve) => releases.push(resolve));
+      emit({ type: 'text_delta', delta: `reply:${text}` });
+      emit({ type: 'assistant_message', text: `reply:${text}` });
+      emit({ type: 'turn_end', text: `reply:${text}` });
+    }),
+  });
+  const service = createConversationService({
+    store,
+    conversationManager: manager,
+    eventBus,
+    skyHome,
+    agentConfigFactory: () => BASE_AGENT,
+  });
+
+  try {
+    const conv = service.createConversation();
+    const first = service.sendMessage({ conversationId: conv.id, text: 'first' });
+    assert.equal(first.deduplicated, false);
+    assert.equal(first.queued, false);
+
+    while (releases.length < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    const second = service.sendMessage({
+      conversationId: conv.id,
+      text: 'second-draft',
+      commandId: 'q-cmd-2',
+      mode: 'queue',
+    });
+    assert.equal(second.deduplicated, false);
+    assert.equal(second.queued, true);
+
+    const dupQueued = service.sendMessage({
+      conversationId: conv.id,
+      text: 'second-draft',
+      commandId: 'q-cmd-2',
+      mode: 'queue',
+    });
+    assert.equal(dupQueued.deduplicated, true);
+    assert.equal(dupQueued.queued, true);
+    assert.equal(dupQueued.queuedMessage.id, second.queuedMessage.id);
+
+    const third = service.sendMessage({
+      conversationId: conv.id,
+      text: 'third-remove-me',
+      mode: 'queue',
+    });
+    assert.equal(third.queued, true);
+
+    const updated = service.updateQueuedMessage({
+      conversationId: conv.id,
+      queuedMessageId: second.queuedMessage.id,
+      text: 'second-edited',
+    });
+    assert.equal(updated?.text, 'second-edited');
+
+    const cancelled = service.cancelQueuedMessage(conv.id, third.queuedMessage.id);
+    assert.equal(cancelled, true);
+    assert.deepEqual(
+      service.listQueuedMessages(conv.id).map((item) => item.text),
+      ['second-edited'],
+    );
+
+    releases.shift()();
+    const firstResult = await first.done;
+    assert.equal(firstResult.kind, 'ok');
+
+    while (releases.length < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(service.listQueuedMessages(conv.id).length, 0);
+
+    releases.shift()();
+    while (service.getActiveTurn(conv.id)) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    assert.deepEqual(seenPrompts, ['first', 'second-edited']);
+    const messages = service.listMessages(conv.id).messages;
+    assert.deepEqual(
+      messages.map((m) => [m.role, m.status, m.content]),
+      [
+        ['user', 'completed', 'first'],
+        ['assistant', 'completed', 'reply:first'],
+        ['user', 'completed', 'second-edited'],
+        ['assistant', 'completed', 'reply:second-edited'],
+      ],
+    );
+    assert.ok(events.some((e) => e.type === 'queue_updated'));
+  } finally {
+    await manager.closeAll();
+    store.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('ConversationService steer interrupts active turn while preserving queue, and abort preserves queue without auto-drain', async () => {
+  const { rootDir, skyHome } = createTempSkyHome();
+  const store = openConversationStore(skyHome);
+  const seenPrompts = [];
+  let releaseCurrent;
+
+  const manager = createConversationManager({
+    defaultCwd: skyHome.workspaceDir,
+    store,
+    createSession: createFakeSessionFactory(
+      async (text, emit) => {
+        seenPrompts.push(text);
+        emit({ type: 'text_delta', delta: `start:${text}` });
+        await new Promise((resolve) => {
+          releaseCurrent = resolve;
+        });
+        emit({ type: 'text_delta', delta: `:done` });
+        emit({ type: 'assistant_message', text: `start:${text}:done` });
+        emit({ type: 'turn_end', text: `start:${text}:done` });
+      },
+      {
+        onAbort: async () => {
+          releaseCurrent?.();
+        },
+      },
+    ),
+  });
+  const service = createConversationService({
+    store,
+    conversationManager: manager,
+    skyHome,
+    agentConfigFactory: () => BASE_AGENT,
+  });
+
+  try {
+    const conv = service.createConversation();
+    const first = service.sendMessage({ conversationId: conv.id, text: 'one' });
+    while (seenPrompts.length < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    const queued = service.sendMessage({ conversationId: conv.id, text: 'later', mode: 'queue' });
+    assert.equal(queued.queued, true);
+
+    const steered = service.sendMessage({ conversationId: conv.id, text: 'steer-now', mode: 'steer' });
+    assert.equal(steered.queued, false);
+    assert.equal((await first.done).kind, 'interrupted');
+
+    while (seenPrompts.length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(
+      service.listQueuedMessages(conv.id).map((item) => item.text),
+      ['later'],
+    );
+
+    const aborted = await service.abortTurn(conv.id);
+    assert.equal(aborted, true);
+    assert.equal((await steered.done).kind, 'interrupted');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(service.getActiveTurn(conv.id), undefined);
+    assert.deepEqual(
+      service.listQueuedMessages(conv.id).map((item) => item.text),
+      ['later'],
+    );
+
+    const promoted = service.promoteQueuedMessage(conv.id, queued.queuedMessage.id);
+    assert.ok(promoted);
+    assert.equal(service.listQueuedMessages(conv.id).length, 0);
+
+    while (seenPrompts.length < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    releaseCurrent?.();
+    assert.equal((await promoted.done).kind, 'ok');
+    assert.deepEqual(seenPrompts, ['one', 'steer-now', 'later']);
+  } finally {
+    await manager.closeAll();
+    store.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});

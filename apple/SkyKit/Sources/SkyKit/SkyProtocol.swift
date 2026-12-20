@@ -949,11 +949,111 @@ public struct PairedDevicesResponse: Codable, Sendable, Equatable {
     public let devices: [PairedDevice]
 }
 
+public enum MessageDispatchMode: String, Codable, Sendable, Equatable, Hashable {
+    case queue
+    case steer
+}
+
+public struct QueuedMessage: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let conversationId: String
+    public let commandId: String?
+    public var text: String
+    public var attachments: [ConversationAttachment]
+    public let createdAt: Int64
+
+    public init(
+        id: String,
+        conversationId: String,
+        commandId: String? = nil,
+        text: String,
+        attachments: [ConversationAttachment] = [],
+        createdAt: Int64
+    ) {
+        self.id = id
+        self.conversationId = conversationId
+        self.commandId = commandId
+        self.text = text
+        self.attachments = attachments
+        self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case conversationId
+        case commandId
+        case text
+        case attachments
+        case createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.conversationId = try container.decode(String.self, forKey: .conversationId)
+        self.commandId = try container.decodeIfPresent(String.self, forKey: .commandId)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.attachments = try container.decodeIfPresent([ConversationAttachment].self, forKey: .attachments) ?? []
+        self.createdAt = try container.decode(Int64.self, forKey: .createdAt)
+    }
+}
+
 public struct SendMessageResponse: Codable, Sendable, Equatable {
     public let deduplicated: Bool
-    public let userMessage: ChatMessage
+    public let queued: Bool
+    public let userMessage: ChatMessage?
+    public let queuedMessage: QueuedMessage?
     public let assistantMessageId: String?
     public let turnId: String?
+
+    public init(
+        deduplicated: Bool,
+        queued: Bool = false,
+        userMessage: ChatMessage? = nil,
+        queuedMessage: QueuedMessage? = nil,
+        assistantMessageId: String? = nil,
+        turnId: String? = nil
+    ) {
+        self.deduplicated = deduplicated
+        self.queued = queued
+        self.userMessage = userMessage
+        self.queuedMessage = queuedMessage
+        self.assistantMessageId = assistantMessageId
+        self.turnId = turnId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deduplicated
+        case queued
+        case userMessage
+        case queuedMessage
+        case assistantMessageId
+        case turnId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.deduplicated = try container.decode(Bool.self, forKey: .deduplicated)
+        self.queued = try container.decodeIfPresent(Bool.self, forKey: .queued) ?? false
+        self.userMessage = try container.decodeIfPresent(ChatMessage.self, forKey: .userMessage)
+        self.queuedMessage = try container.decodeIfPresent(QueuedMessage.self, forKey: .queuedMessage)
+        self.assistantMessageId = try container.decodeIfPresent(String.self, forKey: .assistantMessageId)
+        self.turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
+    }
+}
+
+public struct UpdateQueuedMessageResponse: Codable, Sendable, Equatable {
+    public let queuedMessage: QueuedMessage
+}
+
+public struct CancelQueuedMessageResponse: Codable, Sendable, Equatable {
+    public let cancelled: Bool
+}
+
+public struct PromoteQueuedMessageResponse: Codable, Sendable, Equatable {
+    public let userMessage: ChatMessage
+    public let assistantMessageId: String
+    public let turnId: String
 }
 
 public struct AbortTurnResponse: Codable, Sendable, Equatable {
@@ -1034,6 +1134,7 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
     case conversationDeleted(conversationId: String)
     case messageCreated(conversationId: String, message: ChatMessage)
     case messageUpdated(conversationId: String, message: ChatMessage)
+    case queueUpdated(conversationId: String, queuedMessages: [QueuedMessage])
     case turnStarted(conversationId: String, turnId: String, assistantMessageId: String)
     case textDelta(conversationId: String, turnId: String, messageId: String, delta: String)
     case toolActivity(
@@ -1054,6 +1155,7 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
         case conversation
         case conversationId
         case message
+        case queuedMessages
         case turnId
         case assistantMessageId
         case messageId
@@ -1083,6 +1185,10 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
             let conversationId = try container.decode(String.self, forKey: .conversationId)
             let message = try container.decode(ChatMessage.self, forKey: .message)
             self = .messageUpdated(conversationId: conversationId, message: message)
+        case "queue_updated":
+            let conversationId = try container.decode(String.self, forKey: .conversationId)
+            let queuedMessages = try container.decodeIfPresent([QueuedMessage].self, forKey: .queuedMessages) ?? []
+            self = .queueUpdated(conversationId: conversationId, queuedMessages: queuedMessages)
         case "turn_started":
             let conversationId = try container.decode(String.self, forKey: .conversationId)
             let turnId = try container.decode(String.self, forKey: .turnId)
@@ -1171,6 +1277,10 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
             try container.encode("message_updated", forKey: .type)
             try container.encode(conversationId, forKey: .conversationId)
             try container.encode(message, forKey: .message)
+        case .queueUpdated(let conversationId, let queuedMessages):
+            try container.encode("queue_updated", forKey: .type)
+            try container.encode(conversationId, forKey: .conversationId)
+            try container.encode(queuedMessages, forKey: .queuedMessages)
         case .turnStarted(let conversationId, let turnId, let assistantMessageId):
             try container.encode("turn_started", forKey: .type)
             try container.encode(conversationId, forKey: .conversationId)
@@ -1235,7 +1345,8 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
         hasMore: Bool,
         oldestSeq: Int?,
         latestSeq: Int?,
-        activeTurn: ActiveTurnSummary?
+        activeTurn: ActiveTurnSummary?,
+        queuedMessages: [QueuedMessage] = []
     )
     case threadEvent(conversationId: String, event: SkyHostEvent)
     case logsSnapshot(records: [LogRecord], nextCursor: String?, expired: Bool)
@@ -1262,6 +1373,7 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
         case hasMore
         case oldestSeq
         case activeTurn
+        case queuedMessages
         case records
         case nextCursor
         case expired
@@ -1308,7 +1420,8 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
                 hasMore: try container.decode(Bool.self, forKey: .hasMore),
                 oldestSeq: try container.decodeIfPresent(Int.self, forKey: .oldestSeq),
                 latestSeq: try container.decodeIfPresent(Int.self, forKey: .latestSeq),
-                activeTurn: try container.decodeIfPresent(ActiveTurnSummary.self, forKey: .activeTurn)
+                activeTurn: try container.decodeIfPresent(ActiveTurnSummary.self, forKey: .activeTurn),
+                queuedMessages: try container.decodeIfPresent([QueuedMessage].self, forKey: .queuedMessages) ?? []
             )
         case "thread_event":
             self = .threadEvent(
@@ -1369,7 +1482,7 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
         case .shellEvent(let event):
             try container.encode("shell_event", forKey: .type)
             try container.encode(event, forKey: .event)
-        case .threadSnapshot(let conversationId, let messages, let hasMore, let oldestSeq, let latestSeq, let activeTurn):
+        case .threadSnapshot(let conversationId, let messages, let hasMore, let oldestSeq, let latestSeq, let activeTurn, let queuedMessages):
             try container.encode("thread_snapshot", forKey: .type)
             try container.encode(conversationId, forKey: .conversationId)
             try container.encode(messages, forKey: .messages)
@@ -1377,6 +1490,7 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
             try container.encodeIfPresent(oldestSeq, forKey: .oldestSeq)
             try container.encodeIfPresent(latestSeq, forKey: .latestSeq)
             try container.encodeIfPresent(activeTurn, forKey: .activeTurn)
+            try container.encode(queuedMessages, forKey: .queuedMessages)
         case .threadEvent(let conversationId, let event):
             try container.encode("thread_event", forKey: .type)
             try container.encode(conversationId, forKey: .conversationId)

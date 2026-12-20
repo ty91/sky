@@ -3,7 +3,11 @@ import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { SecretName, SettingsPatch } from '../configuration.js';
 import type { HostEvent, HostEventBus } from '../conversation/events.js';
-import { RuntimeDrainingError, type ConversationService } from '../conversation/service.js';
+import {
+  RuntimeDrainingError,
+  type ConversationService,
+  type MessageDispatchMode,
+} from '../conversation/service.js';
 import { UnknownConversationError } from '../conversation/store.js';
 import type { ConversationPatch, ConversationSource } from '../conversation/types.js';
 import { ControlError, type DaemonControl } from './control.js';
@@ -14,6 +18,8 @@ import {
   serializeChatMessage,
   serializeChatMessages,
   serializeHostEvent,
+  serializeQueuedMessage,
+  serializeQueuedMessages,
   toActiveTurnSummary,
   type HostIdentity,
   type PairedDevice,
@@ -33,6 +39,7 @@ const SHELL_EVENT_TYPES = new Set<HostEvent['type']>([
 const THREAD_EVENT_TYPES = new Set<HostEvent['type']>([
   'message_created',
   'message_updated',
+  'queue_updated',
   'turn_started',
   'text_delta',
   'tool_activity',
@@ -142,6 +149,14 @@ function parseOptionalSource(value: unknown): ConversationSource | undefined {
   throw new ControlError('invalid_request', { field: 'source' });
 }
 
+function parseOptionalDispatchMode(value: unknown): MessageDispatchMode | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'queue' || value === 'steer') {
+    return value;
+  }
+  throw new ControlError('invalid_request', { field: 'mode' });
+}
+
 function toCommandError(error: unknown): CommandErrorPayload {
   if (error instanceof ControlError) {
     return {
@@ -227,6 +242,7 @@ export function createHostWebSocketHandler(
     const serialized = serializeHostEvent(event, {
       listAttachmentsForMessage: (messageId) =>
         service ? service.listAttachmentsForMessage(messageId) : [],
+      getAttachment: (attachmentId) => service?.getAttachment(attachmentId),
       getActiveTurn: (conversationId) => service?.getActiveTurn(conversationId),
     });
 
@@ -303,6 +319,10 @@ export function createHostWebSocketHandler(
     );
     const messages = serializeChatMessages(page.messages, attachmentsByMessageId);
     const activeTurn = service.getActiveTurn(conversationId) ?? null;
+    const queuedMessages = serializeQueuedMessages(
+      service.listQueuedMessages(conversationId),
+      (attachmentId) => service.getAttachment(attachmentId),
+    );
     sendJson(client.ws, {
       type: 'thread_snapshot',
       conversationId,
@@ -311,6 +331,7 @@ export function createHostWebSocketHandler(
       oldestSeq: page.oldestSeq,
       latestSeq: page.latestSeq,
       activeTurn,
+      queuedMessages,
     });
   };
 
@@ -405,6 +426,7 @@ export function createHostWebSocketHandler(
           throw new ControlError('invalid_request', { field: 'text' });
         }
         const commandId = parseOptionalString(payload.commandId, 'commandId');
+        const mode = parseOptionalDispatchMode(payload.mode);
         let attachmentIds: string[] | undefined;
         if (payload.attachmentIds !== undefined) {
           if (
@@ -423,7 +445,18 @@ export function createHostWebSocketHandler(
           text,
           ...(commandId !== undefined ? { commandId } : {}),
           ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+          ...(mode !== undefined ? { mode } : {}),
         });
+        if (sent.queued) {
+          const queuedMessage = serializeQueuedMessage(sent.queuedMessage, (attachmentId) =>
+            service.getAttachment(attachmentId),
+          );
+          return {
+            deduplicated: sent.deduplicated,
+            queued: true,
+            queuedMessage,
+          };
+        }
         const userMessage = serializeChatMessage(
           sent.userMessage,
           service.listAttachmentsForMessage(sent.userMessage.id),
@@ -431,6 +464,7 @@ export function createHostWebSocketHandler(
         if (sent.deduplicated) {
           return {
             deduplicated: true,
+            queued: false,
             userMessage,
             ...(sent.turnId !== undefined ? { turnId: sent.turnId } : {}),
           };
@@ -438,9 +472,82 @@ export function createHostWebSocketHandler(
         void sent.done.catch(() => undefined);
         return {
           deduplicated: false,
+          queued: false,
           userMessage,
           assistantMessageId: sent.assistantMessageId,
           turnId: sent.turnId,
+        };
+      }
+
+      case 'update_queued_message': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const queuedMessageId = parseRequiredString(payload.queuedMessageId, 'queuedMessageId');
+        const text = typeof payload.text === 'string' ? payload.text : undefined;
+        if (text === undefined) {
+          throw new ControlError('invalid_request', { field: 'text' });
+        }
+        let attachmentIds: string[] | undefined;
+        if (payload.attachmentIds !== undefined) {
+          if (
+            !Array.isArray(payload.attachmentIds) ||
+            payload.attachmentIds.some((entry) => typeof entry !== 'string' || !entry.trim())
+          ) {
+            throw new ControlError('invalid_request', { field: 'attachmentIds' });
+          }
+          attachmentIds = payload.attachmentIds as string[];
+        }
+        const existing = service
+          .listQueuedMessages(conversationId)
+          .find((item) => item.id === queuedMessageId);
+        if (!existing) {
+          throw new ControlError('not_found', { field: 'queuedMessageId' });
+        }
+        const effectiveAttachmentIds = attachmentIds ?? existing.attachmentIds;
+        if (!text.trim() && effectiveAttachmentIds.length === 0) {
+          throw new ControlError('invalid_request', { field: 'text' });
+        }
+        const updated = service.updateQueuedMessage({
+          conversationId,
+          queuedMessageId,
+          text,
+          ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+        });
+        if (!updated) {
+          throw new ControlError('not_found', { field: 'queuedMessageId' });
+        }
+        return {
+          queuedMessage: serializeQueuedMessage(updated, (attachmentId) =>
+            service.getAttachment(attachmentId),
+          ),
+        };
+      }
+
+      case 'cancel_queued_message': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const queuedMessageId = parseRequiredString(payload.queuedMessageId, 'queuedMessageId');
+        const cancelled = service.cancelQueuedMessage(conversationId, queuedMessageId);
+        return { cancelled };
+      }
+
+      case 'promote_queued_message': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const queuedMessageId = parseRequiredString(payload.queuedMessageId, 'queuedMessageId');
+        const promoted = service.promoteQueuedMessage(conversationId, queuedMessageId);
+        if (!promoted) {
+          throw new ControlError('not_found', { field: 'queuedMessageId' });
+        }
+        void promoted.done.catch(() => undefined);
+        const userMessage = serializeChatMessage(
+          promoted.userMessage,
+          service.listAttachmentsForMessage(promoted.userMessage.id),
+        );
+        return {
+          userMessage,
+          assistantMessageId: promoted.assistantMessageId,
+          turnId: promoted.turnId,
         };
       }
 

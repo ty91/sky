@@ -23,6 +23,7 @@ public final class SkyAppStore: ObservableObject {
     @Published public private(set) var hasMoreByConversation: [String: Bool] = [:]
     @Published public private(set) var oldestSeqByConversation: [String: Int] = [:]
     @Published public private(set) var activeTurns: [String: ActiveTurnSummary] = [:]
+    @Published public private(set) var queuedMessagesByConversation: [String: [QueuedMessage]] = [:]
     @Published public private(set) var streamingTextByConversation: [String: String] = [:]
     @Published public private(set) var loadingOlder: Bool = false
 
@@ -144,6 +145,7 @@ public final class SkyAppStore: ObservableObject {
         hasMoreByConversation = [:]
         oldestSeqByConversation = [:]
         activeTurns = [:]
+        queuedMessagesByConversation = [:]
         streamingTextByConversation = [:]
         daemonStatus = nil
         scheduledJobs = []
@@ -301,7 +303,8 @@ public final class SkyAppStore: ObservableObject {
     public func sendMessage(
         conversationId: String,
         text: String,
-        attachments: [(filename: String, mimeType: String, data: Data)] = []
+        attachments: [(filename: String, mimeType: String, data: Data)] = [],
+        mode: MessageDispatchMode = .queue
     ) async {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty || !attachments.isEmpty else { return }
@@ -329,6 +332,7 @@ public final class SkyAppStore: ObservableObject {
             "conversationId": .string(conversationId),
             "text": .string(text),
             "commandId": .string(UUID().uuidString),
+            "mode": .string(mode.rawValue),
         ]
         if !uploadedIds.isEmpty {
             payload["attachmentIds"] = .array(uploadedIds.map { .string($0) })
@@ -337,6 +341,85 @@ public final class SkyAppStore: ObservableObject {
         guard let response: SendMessageResponse = await executeCommand("send_message", payload: payload) else {
             return
         }
+        if response.queued, let queuedMessage = response.queuedMessage {
+            upsertQueuedMessage(queuedMessage, conversationId: conversationId)
+        } else if let userMessage = response.userMessage {
+            upsertMessage(userMessage, conversationId: conversationId)
+            persistCacheAsync()
+        }
+    }
+
+    public func updateQueuedMessage(
+        conversationId: String,
+        queuedMessageId: String,
+        text: String,
+        existingAttachmentIds: [String]? = nil,
+        newAttachments: [(filename: String, mimeType: String, data: Data)] = []
+    ) async -> QueuedMessage? {
+        guard let baseURL = currentBaseURL, let token = currentToken else { return nil }
+
+        var uploadedIds: [String] = []
+        for attachment in newAttachments {
+            do {
+                let record = try await client.uploadAttachment(
+                    baseURL: baseURL,
+                    token: token,
+                    conversationId: conversationId,
+                    filename: attachment.filename,
+                    mimeType: attachment.mimeType,
+                    data: attachment.data
+                )
+                uploadedIds.append(record.id)
+            } catch {
+                lastError = error.localizedDescription
+                return nil
+            }
+        }
+
+        var payload: [String: JSONValue] = [
+            "conversationId": .string(conversationId),
+            "queuedMessageId": .string(queuedMessageId),
+            "text": .string(text),
+        ]
+        if existingAttachmentIds != nil || !uploadedIds.isEmpty {
+            let combined = (existingAttachmentIds ?? []) + uploadedIds
+            payload["attachmentIds"] = .array(combined.map { .string($0) })
+        }
+
+        guard let response: UpdateQueuedMessageResponse = await executeCommand(
+            "update_queued_message",
+            payload: payload
+        ) else {
+            return nil
+        }
+        upsertQueuedMessage(response.queuedMessage, conversationId: conversationId)
+        return response.queuedMessage
+    }
+
+    public func cancelQueuedMessage(conversationId: String, queuedMessageId: String) async {
+        let response: CancelQueuedMessageResponse? = await executeCommand(
+            "cancel_queued_message",
+            payload: [
+                "conversationId": .string(conversationId),
+                "queuedMessageId": .string(queuedMessageId),
+            ]
+        )
+        if response?.cancelled == true {
+            removeQueuedMessage(id: queuedMessageId, conversationId: conversationId)
+        }
+    }
+
+    public func promoteQueuedMessage(conversationId: String, queuedMessageId: String) async {
+        guard let response: PromoteQueuedMessageResponse = await executeCommand(
+            "promote_queued_message",
+            payload: [
+                "conversationId": .string(conversationId),
+                "queuedMessageId": .string(queuedMessageId),
+            ]
+        ) else {
+            return
+        }
+        removeQueuedMessage(id: queuedMessageId, conversationId: conversationId)
         upsertMessage(response.userMessage, conversationId: conversationId)
         persistCacheAsync()
     }
@@ -638,7 +721,7 @@ public final class SkyAppStore: ObservableObject {
         case .shellEvent(let event):
             applyHostEvent(event)
 
-        case .threadSnapshot(let conversationId, let messages, let hasMore, let oldestSeq, let latestSeq, let activeTurn):
+        case .threadSnapshot(let conversationId, let messages, let hasMore, let oldestSeq, let latestSeq, let activeTurn, let queuedMessages):
             let wasDeltaSync = pendingAfterSeqSubscriptions.remove(conversationId) != nil
             if wasDeltaSync, let existing = messagesByConversation[conversationId], !existing.isEmpty {
                 mergeMessages(messages, conversationId: conversationId)
@@ -659,6 +742,12 @@ public final class SkyAppStore: ObservableObject {
             } else {
                 activeTurns.removeValue(forKey: conversationId)
                 streamingTextByConversation.removeValue(forKey: conversationId)
+            }
+
+            if queuedMessages.isEmpty {
+                queuedMessagesByConversation.removeValue(forKey: conversationId)
+            } else {
+                queuedMessagesByConversation[conversationId] = queuedMessages
             }
 
             if selectedConversationId == conversationId, let latestSeq {
@@ -718,32 +807,44 @@ public final class SkyAppStore: ObservableObject {
             upsertMessage(message, conversationId: conversationId)
             persistCacheAsync()
 
+        case .queueUpdated(let conversationId, let queuedMessages):
+            if queuedMessages.isEmpty {
+                queuedMessagesByConversation.removeValue(forKey: conversationId)
+            } else {
+                queuedMessagesByConversation[conversationId] = queuedMessages
+            }
+
         case .turnStarted(let conversationId, let turnId, let assistantMessageId):
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let isSameTurn = activeTurns[conversationId]?.turnId == turnId
             let summary = ActiveTurnSummary(
                 turnId: turnId,
                 assistantMessageId: assistantMessageId,
-                startedAt: activeTurns[conversationId]?.startedAt ?? nowMs,
-                tools: activeTurns[conversationId]?.turnId == turnId
-                    ? (activeTurns[conversationId]?.tools ?? [])
-                    : []
+                startedAt: isSameTurn ? (activeTurns[conversationId]?.startedAt ?? nowMs) : nowMs,
+                tools: isSameTurn ? (activeTurns[conversationId]?.tools ?? []) : []
             )
             activeTurns[conversationId] = summary
-            if streamingTextByConversation[conversationId] == nil {
+            if !isSameTurn || streamingTextByConversation[conversationId] == nil {
                 streamingTextByConversation[conversationId] = ""
             }
             setConversationActiveTurn(conversationId: conversationId, turn: summary)
 
-        case .textDelta(let conversationId, _, let messageId, let delta):
-            let updated = (streamingTextByConversation[conversationId] ?? "") + delta
-            streamingTextByConversation[conversationId] = updated
-            if var list = messagesByConversation[conversationId],
-               let index = list.firstIndex(where: { $0.id == messageId && $0.status == .streaming }) {
-                list[index].content = updated
-                messagesByConversation[conversationId] = list
+        case .textDelta(let conversationId, let turnId, let messageId, let delta):
+            let isCurrentTurn = activeTurns[conversationId] == nil || activeTurns[conversationId]?.turnId == turnId
+            if isCurrentTurn {
+                let updated = (streamingTextByConversation[conversationId] ?? "") + delta
+                streamingTextByConversation[conversationId] = updated
+                if var list = messagesByConversation[conversationId],
+                   let index = list.firstIndex(where: { $0.id == messageId && $0.status == .streaming }) {
+                    list[index].content = updated
+                    messagesByConversation[conversationId] = list
+                }
             }
 
         case .toolActivity(let conversationId, let turnId, let toolCallId, let toolName, let status, let summary):
+            if let existingTurn = activeTurns[conversationId], existingTurn.turnId != turnId {
+                return
+            }
             var turn = activeTurns[conversationId] ?? ActiveTurnSummary(
                 turnId: turnId,
                 assistantMessageId: "",
@@ -764,25 +865,31 @@ public final class SkyAppStore: ObservableObject {
             activeTurns[conversationId] = turn
             setConversationActiveTurn(conversationId: conversationId, turn: turn)
 
-        case .turnCompleted(let conversationId, _, let message):
+        case .turnCompleted(let conversationId, let turnId, let message):
             upsertMessage(message, conversationId: conversationId)
-            activeTurns.removeValue(forKey: conversationId)
-            streamingTextByConversation.removeValue(forKey: conversationId)
-            setConversationActiveTurn(conversationId: conversationId, turn: nil)
+            if activeTurns[conversationId]?.turnId == turnId || activeTurns[conversationId] == nil {
+                activeTurns.removeValue(forKey: conversationId)
+                streamingTextByConversation.removeValue(forKey: conversationId)
+                setConversationActiveTurn(conversationId: conversationId, turn: nil)
+            }
             if let conversation = conversations.first(where: { $0.id == conversationId }) {
                 onTurnCompletedNotification?(conversation, message)
             }
             persistCacheAsync()
 
-        case .turnInterrupted(let conversationId, _, _):
-            activeTurns.removeValue(forKey: conversationId)
-            streamingTextByConversation.removeValue(forKey: conversationId)
-            setConversationActiveTurn(conversationId: conversationId, turn: nil)
+        case .turnInterrupted(let conversationId, let turnId, _):
+            if activeTurns[conversationId]?.turnId == turnId || activeTurns[conversationId] == nil {
+                activeTurns.removeValue(forKey: conversationId)
+                streamingTextByConversation.removeValue(forKey: conversationId)
+                setConversationActiveTurn(conversationId: conversationId, turn: nil)
+            }
 
-        case .turnFailed(let conversationId, _, _, let error):
-            activeTurns.removeValue(forKey: conversationId)
-            streamingTextByConversation.removeValue(forKey: conversationId)
-            setConversationActiveTurn(conversationId: conversationId, turn: nil)
+        case .turnFailed(let conversationId, let turnId, _, let error):
+            if activeTurns[conversationId]?.turnId == turnId || activeTurns[conversationId] == nil {
+                activeTurns.removeValue(forKey: conversationId)
+                streamingTextByConversation.removeValue(forKey: conversationId)
+                setConversationActiveTurn(conversationId: conversationId, turn: nil)
+            }
             lastError = error
 
         case .schedulerUpdated:
@@ -995,9 +1102,30 @@ public final class SkyAppStore: ObservableObject {
         hasMoreByConversation.removeValue(forKey: id)
         oldestSeqByConversation.removeValue(forKey: id)
         activeTurns.removeValue(forKey: id)
+        queuedMessagesByConversation.removeValue(forKey: id)
         streamingTextByConversation.removeValue(forKey: id)
         if selectedConversationId == id {
             selectedConversationId = nil
+        }
+    }
+
+    private func upsertQueuedMessage(_ queued: QueuedMessage, conversationId: String) {
+        var list = queuedMessagesByConversation[conversationId] ?? []
+        if let index = list.firstIndex(where: { $0.id == queued.id }) {
+            list[index] = queued
+        } else {
+            list.append(queued)
+        }
+        queuedMessagesByConversation[conversationId] = list
+    }
+
+    private func removeQueuedMessage(id: String, conversationId: String) {
+        guard var list = queuedMessagesByConversation[conversationId] else { return }
+        list.removeAll(where: { $0.id == id })
+        if list.isEmpty {
+            queuedMessagesByConversation.removeValue(forKey: conversationId)
+        } else {
+            queuedMessagesByConversation[conversationId] = list
         }
     }
 

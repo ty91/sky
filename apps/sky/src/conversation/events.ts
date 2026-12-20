@@ -2,11 +2,21 @@ import type { ChatMessageRecord, ConversationListItem } from './types.js';
 
 export type ToolActivityStatus = 'running' | 'completed' | 'error';
 
+export type QueuedMessageRecord = {
+  id: string;
+  conversationId: string;
+  commandId?: string;
+  text: string;
+  attachmentIds: string[];
+  createdAt: number;
+};
+
 export type HostEvent =
   | { type: 'conversation_upserted'; conversation: ConversationListItem }
   | { type: 'conversation_deleted'; conversationId: string }
   | { type: 'message_created'; conversationId: string; message: ChatMessageRecord }
   | { type: 'message_updated'; conversationId: string; message: ChatMessageRecord }
+  | { type: 'queue_updated'; conversationId: string; queuedMessages: QueuedMessageRecord[] }
   | { type: 'turn_started'; conversationId: string; turnId: string; assistantMessageId: string }
   | { type: 'text_delta'; conversationId: string; turnId: string; messageId: string; delta: string }
   | {

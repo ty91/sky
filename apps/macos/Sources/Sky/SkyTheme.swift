@@ -46,10 +46,11 @@ enum SkyPalette {
         light: NSColor(calibratedRed: 0.435, green: 0.435, blue: 0.465, alpha: 1.0),
         dark: NSColor(calibratedRed: 0.620, green: 0.620, blue: 0.655, alpha: 1.0)
     )
-    static let tertiaryInk = adaptive(
+    static let tertiaryInkNSColor = adaptiveNSColor(
         light: NSColor(calibratedRed: 0.595, green: 0.595, blue: 0.625, alpha: 1.0),
         dark: NSColor(calibratedRed: 0.465, green: 0.465, blue: 0.500, alpha: 1.0)
     )
+    static let tertiaryInk = Color(nsColor: tertiaryInkNSColor)
     static let hairline = adaptive(
         light: NSColor(calibratedWhite: 0.0, alpha: 0.075),
         dark: NSColor(calibratedWhite: 1.0, alpha: 0.085)
@@ -90,17 +91,19 @@ enum SkyPalette {
     static let statusAmber = Color(red: 0.92, green: 0.62, blue: 0.14)
     static let statusRed = Color(red: 0.88, green: 0.28, blue: 0.28)
 
-    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
-        Color(
-            nsColor: NSColor(name: nil) { appearance in
-                switch appearance.bestMatch(from: [.darkAqua, .aqua]) {
-                case .darkAqua:
-                    return dark
-                default:
-                    return light
-                }
+    private static func adaptiveNSColor(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            switch appearance.bestMatch(from: [.darkAqua, .aqua]) {
+            case .darkAqua:
+                return dark
+            default:
+                return light
             }
-        )
+        }
+    }
+
+    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: adaptiveNSColor(light: light, dark: dark))
     }
 }
 

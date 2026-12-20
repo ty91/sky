@@ -27,6 +27,12 @@ struct DesktopChatView: View {
 
     @State private var draftText = ""
     @State private var pendingAttachments: [ComposerPendingAttachment] = []
+    @State private var editingQueuedMessage: QueuedMessage?
+    @State private var editingQueuedAttachments: [ConversationAttachment] = []
+    @State private var stashedDraftText = ""
+    @State private var stashedPendingAttachments: [ComposerPendingAttachment] = []
+    @State private var composerFocusNonce = 0
+    @State private var busyQueuedMessageId: String?
     @State private var exportDocument: ExportedAttachmentFile?
     @State private var exportFilename = "attachment"
     @State private var isShowingExporter = false
@@ -56,6 +62,11 @@ struct DesktopChatView: View {
         return store.activeTurns[conversationId]
     }
 
+    private var queuedMessages: [QueuedMessage] {
+        guard let conversationId else { return [] }
+        return store.queuedMessagesByConversation[conversationId] ?? []
+    }
+
     private var streamingText: String {
         guard let conversationId else { return "" }
         return store.streamingTextByConversation[conversationId] ?? ""
@@ -70,7 +81,7 @@ struct DesktopChatView: View {
         if conversationId == nil {
             return true
         }
-        return messages.isEmpty && activeTurn == nil && !hasMore
+        return messages.isEmpty && activeTurn == nil && queuedMessages.isEmpty && !hasMore
     }
 
     private var activeModelSelection: String? {
@@ -105,6 +116,14 @@ struct DesktopChatView: View {
             }
 
             floatingTopBar
+        }
+        .onChange(of: conversationId) { _ in
+            clearQueuedEditState(restoreStash: false)
+        }
+        .onChange(of: queuedMessages) { updated in
+            if let editing = editingQueuedMessage, !updated.contains(where: { $0.id == editing.id }) {
+                clearQueuedEditState(restoreStash: true)
+            }
         }
         .fileExporter(
             isPresented: $isShowingExporter,
@@ -283,6 +302,7 @@ struct DesktopChatView: View {
                 hostModel: hostModel,
                 draftText: $draftText,
                 pendingAttachments: $pendingAttachments,
+                focusNonce: composerFocusNonce,
                 activeModel: activeModelSelection,
                 isRunning: activeTurn != nil,
                 isDisabled: !store.isConnected,
@@ -366,6 +386,20 @@ struct DesktopChatView: View {
                             .id("streaming-\(activeTurn.turnId)")
                         }
 
+                        if !queuedMessages.isEmpty {
+                            DesktopQueuedMessagesView(
+                                queuedMessages: queuedMessages,
+                                isRunning: activeTurn != nil,
+                                editingQueuedMessageId: editingQueuedMessage?.id,
+                                busyQueuedMessageId: busyQueuedMessageId,
+                                onSendNow: promoteQueuedMessage,
+                                onEdit: beginEditingQueuedMessage,
+                                onCancelEdit: cancelEditingQueuedMessage,
+                                onRemove: removeQueuedMessage
+                            )
+                            .padding(.top, 4)
+                        }
+
                         Color.clear
                             .frame(height: 150)
                             .id(Self.bottomAnchorId)
@@ -381,6 +415,9 @@ struct DesktopChatView: View {
                     scrollToBottom(proxy)
                 }
                 .onChange(of: activeTurn?.tools.count ?? 0) { _ in
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: queuedMessages.count) { _ in
                     scrollToBottom(proxy)
                 }
                 .onChange(of: conversationId) { _ in
@@ -410,11 +447,19 @@ struct DesktopChatView: View {
                     hostModel: hostModel,
                     draftText: $draftText,
                     pendingAttachments: $pendingAttachments,
+                    editingAttachments: editingQueuedAttachments,
+                    isEditingQueuedMessage: editingQueuedMessage != nil,
+                    focusNonce: composerFocusNonce,
                     activeModel: activeModelSelection,
                     isRunning: activeTurn != nil,
                     isDisabled: !store.isConnected,
                     onSelectModel: handleSelectModel,
                     onSend: sendCurrentDraft,
+                    onSaveQueuedEdit: saveEditingQueuedMessage,
+                    onCancelQueuedEdit: cancelEditingQueuedMessage,
+                    onRemoveEditingAttachment: { attachmentId in
+                        editingQueuedAttachments.removeAll(where: { $0.id == attachmentId })
+                    },
                     onAbort: abortCurrentTurn
                 )
                 .frame(maxWidth: 740)
@@ -446,7 +491,7 @@ struct DesktopChatView: View {
         }
     }
 
-    private func sendCurrentDraft() {
+    private func sendCurrentDraft(mode: MessageDispatchMode) {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
         let text = draftText
@@ -459,7 +504,8 @@ struct DesktopChatView: View {
                 await store.sendMessage(
                     conversationId: conversationId,
                     text: text,
-                    attachments: attachments
+                    attachments: attachments,
+                    mode: mode
                 )
             }
         } else {
@@ -472,6 +518,102 @@ struct DesktopChatView: View {
                     model: modelOverride
                 )
             }
+        }
+    }
+
+    private func beginEditingQueuedMessage(_ item: QueuedMessage) {
+        if editingQueuedMessage == nil {
+            stashedDraftText = draftText
+            stashedPendingAttachments = pendingAttachments
+        }
+        editingQueuedMessage = item
+        editingQueuedAttachments = item.attachments
+        draftText = item.text
+        pendingAttachments = []
+        composerFocusNonce &+= 1
+    }
+
+    private func cancelEditingQueuedMessage() {
+        clearQueuedEditState(restoreStash: true)
+    }
+
+    private func clearQueuedEditState(restoreStash: Bool) {
+        guard editingQueuedMessage != nil else { return }
+        editingQueuedMessage = nil
+        editingQueuedAttachments = []
+        if restoreStash {
+            draftText = stashedDraftText
+            pendingAttachments = stashedPendingAttachments
+        }
+        stashedDraftText = ""
+        stashedPendingAttachments = []
+    }
+
+    private func saveEditingQueuedMessage(steerAfterSave: Bool) {
+        guard let conversationId, let editing = editingQueuedMessage else { return }
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !editingQueuedAttachments.isEmpty || !pendingAttachments.isEmpty else {
+            return
+        }
+        let updatedText = draftText
+        let keptAttachmentIds = editingQueuedAttachments.map(\.id)
+        let newAttachments = pendingAttachments.map { ($0.filename, $0.mimeType, $0.data) }
+        let restoreText = stashedDraftText
+        let restoreAttachments = stashedPendingAttachments
+
+        editingQueuedMessage = nil
+        editingQueuedAttachments = []
+        stashedDraftText = ""
+        stashedPendingAttachments = []
+        draftText = restoreText
+        pendingAttachments = restoreAttachments
+        busyQueuedMessageId = editing.id
+
+        Task {
+            defer { busyQueuedMessageId = nil }
+            let saved = await store.updateQueuedMessage(
+                conversationId: conversationId,
+                queuedMessageId: editing.id,
+                text: updatedText,
+                existingAttachmentIds: keptAttachmentIds,
+                newAttachments: newAttachments
+            )
+            if saved != nil && steerAfterSave {
+                await store.promoteQueuedMessage(
+                    conversationId: conversationId,
+                    queuedMessageId: editing.id
+                )
+            }
+        }
+    }
+
+    private func promoteQueuedMessage(_ item: QueuedMessage) {
+        guard let conversationId, busyQueuedMessageId == nil else { return }
+        if editingQueuedMessage?.id == item.id {
+            clearQueuedEditState(restoreStash: true)
+        }
+        busyQueuedMessageId = item.id
+        Task {
+            defer { busyQueuedMessageId = nil }
+            await store.promoteQueuedMessage(
+                conversationId: conversationId,
+                queuedMessageId: item.id
+            )
+        }
+    }
+
+    private func removeQueuedMessage(_ item: QueuedMessage) {
+        guard let conversationId, busyQueuedMessageId == nil else { return }
+        if editingQueuedMessage?.id == item.id {
+            clearQueuedEditState(restoreStash: true)
+        }
+        busyQueuedMessageId = item.id
+        Task {
+            defer { busyQueuedMessageId = nil }
+            await store.cancelQueuedMessage(
+                conversationId: conversationId,
+                queuedMessageId: item.id
+            )
         }
     }
 
@@ -844,5 +986,207 @@ private struct SkyCodeBlockCard: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
         )
+    }
+}
+
+private struct DesktopQueuedMessagesView: View {
+    let queuedMessages: [QueuedMessage]
+    let isRunning: Bool
+    let editingQueuedMessageId: String?
+    let busyQueuedMessageId: String?
+    let onSendNow: (QueuedMessage) -> Void
+    let onEdit: (QueuedMessage) -> Void
+    let onCancelEdit: () -> Void
+    let onRemove: (QueuedMessage) -> Void
+
+    @State private var showAll = false
+
+    private static let maxVisibleRows = 3
+
+    private var isCollapsible: Bool {
+        queuedMessages.count > Self.maxVisibleRows
+    }
+
+    private var visibleMessages: [QueuedMessage] {
+        if isCollapsible && !showAll {
+            return Array(queuedMessages.prefix(Self.maxVisibleRows - 1))
+        }
+        return queuedMessages
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            ForEach(visibleMessages) { item in
+                DesktopQueuedMessageRow(
+                    item: item,
+                    isRunning: isRunning,
+                    isEditing: item.id == editingQueuedMessageId,
+                    isBusy: busyQueuedMessageId != nil,
+                    onSendNow: { onSendNow(item) },
+                    onEdit: { onEdit(item) },
+                    onCancelEdit: onCancelEdit,
+                    onRemove: { onRemove(item) }
+                )
+            }
+
+            if isCollapsible {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showAll.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(showAll ? "접기" : "대기 중인 메시지 \(queuedMessages.count)개 모두 보기")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Image(systemName: showAll ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(SkyPalette.secondaryInk)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+private struct DesktopQueuedMessageRow: View {
+    let item: QueuedMessage
+    let isRunning: Bool
+    let isEditing: Bool
+    let isBusy: Bool
+    let onSendNow: () -> Void
+    let onEdit: () -> Void
+    let onCancelEdit: () -> Void
+    let onRemove: () -> Void
+
+    @State private var hoveredControl: String?
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 72)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !item.attachments.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(item.attachments) { attachment in
+                                HStack(spacing: 4) {
+                                    Image(systemName: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc")
+                                        .font(.system(size: 10.5))
+                                    Text(attachment.filename)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(isEditing ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(SkyPalette.subtleFill))
+                            }
+                        }
+                    }
+
+                    if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(item.text)
+                            .font(.system(size: 14))
+                            .lineSpacing(4)
+                            .foregroundStyle(isEditing ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                            .multilineTextAlignment(.leading)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 10)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            isEditing
+                                ? SkyPalette.primaryInk.opacity(0.55)
+                                : SkyPalette.tertiaryInk.opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        )
+                )
+
+                HStack(spacing: 4) {
+                    if isEditing {
+                        Text("편집 중")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(SkyPalette.primaryInk)
+                            .padding(.horizontal, 4)
+
+                        Button("취소", action: onCancelEdit)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(SkyPalette.secondaryInk)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(hoveredControl == "cancel" ? SkyPalette.subtleFill : .clear)
+                            )
+                            .buttonStyle(.plain)
+                            .onHover { hoveredControl = $0 ? "cancel" : nil }
+                    } else {
+                        Button(action: onSendNow) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("바로 보내기")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundStyle(
+                                hoveredControl == "steer" ? SkyPalette.primaryInk : SkyPalette.secondaryInk
+                            )
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(hoveredControl == "steer" ? SkyPalette.subtleFill : .clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .help(isRunning ? "현재 응답에 바로 끼어들기" : "지금 바로 보내기")
+                        .onHover { hoveredControl = $0 ? "steer" : nil }
+
+                        Button(action: onEdit) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(
+                                    hoveredControl == "edit" ? SkyPalette.primaryInk : SkyPalette.secondaryInk
+                                )
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    Circle()
+                                        .fill(hoveredControl == "edit" ? SkyPalette.subtleFill : .clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .help("편집")
+                        .onHover { hoveredControl = $0 ? "edit" : nil }
+
+                        Button(action: onRemove) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(
+                                    hoveredControl == "remove" ? SkyPalette.primaryInk : SkyPalette.secondaryInk
+                                )
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    Circle()
+                                        .fill(hoveredControl == "remove" ? SkyPalette.subtleFill : .clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .help("대기열에서 제거")
+                        .onHover { hoveredControl = $0 ? "remove" : nil }
+                    }
+                }
+                .padding(.trailing, 4)
+            }
+        }
     }
 }

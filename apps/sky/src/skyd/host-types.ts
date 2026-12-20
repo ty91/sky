@@ -1,4 +1,4 @@
-import type { HostEvent } from '../conversation/events.js';
+import type { HostEvent, QueuedMessageRecord } from '../conversation/events.js';
 import type { ActiveToolActivity, ActiveTurnState } from '../conversation/service.js';
 import type {
   ChatMessageRecord,
@@ -52,6 +52,15 @@ export type SerializedChatMessage = ChatMessageRecord & {
   attachments: ConversationAttachmentRecord[];
 };
 
+export type SerializedQueuedMessage = {
+  id: string;
+  conversationId: string;
+  commandId?: string;
+  text: string;
+  attachments: ConversationAttachmentRecord[];
+  createdAt: number;
+};
+
 export type ActiveTurnSummary = {
   turnId: string;
   assistantMessageId: string;
@@ -68,12 +77,14 @@ export type SerializedHostEvent =
       HostEvent,
       | { type: 'message_created' }
       | { type: 'message_updated' }
+      | { type: 'queue_updated' }
       | { type: 'turn_completed' }
       | { type: 'conversation_upserted' }
     >
   | { type: 'conversation_upserted'; conversation: ShellConversationItem }
   | { type: 'message_created'; conversationId: string; message: SerializedChatMessage }
   | { type: 'message_updated'; conversationId: string; message: SerializedChatMessage }
+  | { type: 'queue_updated'; conversationId: string; queuedMessages: SerializedQueuedMessage[] }
   | { type: 'turn_completed'; conversationId: string; turnId: string; message: SerializedChatMessage };
 
 export function toActiveTurnSummary(activeTurn: ActiveTurnState | undefined): ActiveTurnSummary | undefined {
@@ -118,10 +129,39 @@ export function serializeChatMessages(
   );
 }
 
+export function serializeQueuedMessage(
+  queued: QueuedMessageRecord,
+  getAttachment: (id: string) => ConversationAttachmentRecord | undefined,
+): SerializedQueuedMessage {
+  const attachments: ConversationAttachmentRecord[] = [];
+  for (const attachmentId of queued.attachmentIds) {
+    const record = getAttachment(attachmentId);
+    if (record && record.conversationId === queued.conversationId) {
+      attachments.push(record);
+    }
+  }
+  return {
+    id: queued.id,
+    conversationId: queued.conversationId,
+    ...(queued.commandId !== undefined ? { commandId: queued.commandId } : {}),
+    text: queued.text,
+    attachments,
+    createdAt: queued.createdAt,
+  };
+}
+
+export function serializeQueuedMessages(
+  queuedMessages: readonly QueuedMessageRecord[],
+  getAttachment: (id: string) => ConversationAttachmentRecord | undefined,
+): SerializedQueuedMessage[] {
+  return queuedMessages.map((entry) => serializeQueuedMessage(entry, getAttachment));
+}
+
 export function serializeHostEvent(
   event: HostEvent,
   helpers: {
     listAttachmentsForMessage(messageId: string): ConversationAttachmentRecord[];
+    getAttachment(attachmentId: string): ConversationAttachmentRecord | undefined;
     getActiveTurn(conversationId: string): ActiveTurnState | undefined;
   },
 ): SerializedHostEvent {
@@ -152,6 +192,12 @@ export function serializeHostEvent(
           event.message,
           helpers.listAttachmentsForMessage(event.message.id),
         ),
+      };
+    case 'queue_updated':
+      return {
+        type: 'queue_updated',
+        conversationId: event.conversationId,
+        queuedMessages: serializeQueuedMessages(event.queuedMessages, helpers.getAttachment),
       };
     case 'turn_completed':
       return {
