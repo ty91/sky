@@ -291,8 +291,35 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       const workspace = configuration.resolveRuntime().settings.workspace;
       return maintenanceState.loadOrBootstrapWeeklyReflection(workspace, latestDueWeek);
     },
-    recordWeeklyReflectionSuccess: (targetKey) =>
-      maintenanceState.recordWeeklyReflectionSuccess(targetKey),
+    recordWeeklyReflectionSuccess: (targetKey, result) => {
+      maintenanceState.recordWeeklyReflectionSuccess(targetKey);
+      if (
+        mutable.runtimeState === 'ready' &&
+        runtime &&
+        result !== null &&
+        typeof result === 'object' &&
+        'checkinMessage' in result &&
+        typeof result.checkinMessage === 'string' &&
+        result.checkinMessage.trim().length > 0
+      ) {
+        const checkinMessage = result.checkinMessage.trim();
+        try {
+          runtime.conversationService.deliverProactiveMessage({
+            text: checkinMessage,
+            deltaKind: 'proactive_delivered',
+            sourceId: `reflection:weekly:${targetKey}`,
+            deltaSummary: `[주간 회고 체크인 ${targetKey}] ${checkinMessage.slice(0, 600)}`,
+          });
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          logger.log(
+            'warn',
+            'maintenance',
+            `Weekly reflection checkin delivery failed for ${targetKey} (${reason}).`,
+          );
+        }
+      }
+    },
     loadMonthlyReflectionWatermark: (latestDueMonth) => {
       const workspace = configuration.resolveRuntime().settings.workspace;
       return maintenanceState.loadOrBootstrapMonthlyReflection(workspace, latestDueMonth);

@@ -23,6 +23,20 @@ export type MainPendingDeltaKind =
 
 export type MessageSearchScope = 'all' | 'main' | 'side';
 
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export type BackgroundTaskSummary = {
+  id: string;
+  title: string;
+  status: BackgroundTaskStatus;
+  sourceConversationId: string;
+  startedAt: number;
+  completedAt?: number;
+  summary?: string;
+  error?: string;
+  spillPath?: string;
+};
+
 export type ConversationLink = {
   provider: string;
   externalId: string;

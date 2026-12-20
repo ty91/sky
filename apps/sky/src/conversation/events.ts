@@ -1,4 +1,8 @@
-import type { ChatMessageRecord, ConversationListItem } from './types.js';
+import type {
+  BackgroundTaskSummary,
+  ChatMessageRecord,
+  ConversationListItem,
+} from './types.js';
 
 export type ToolActivityStatus = 'running' | 'completed' | 'error';
 
@@ -31,7 +35,8 @@ export type HostEvent =
   | { type: 'turn_completed'; conversationId: string; turnId: string; message: ChatMessageRecord }
   | { type: 'turn_interrupted'; conversationId: string; turnId: string; messageId: string }
   | { type: 'turn_failed'; conversationId: string; turnId: string; messageId: string; error: string }
-  | { type: 'scheduler_updated' };
+  | { type: 'scheduler_updated' }
+  | { type: 'task_updated'; task: BackgroundTaskSummary };
 
 export type HostEventListener = (event: HostEvent) => void;
 

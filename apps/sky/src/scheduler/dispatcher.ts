@@ -30,7 +30,8 @@ export function buildScheduledJobNotice(job: ScheduledJob): string {
     `Reminder title: ${job.title}`,
     `Scheduled time: ${new Date(job.nextRunAt).toISOString()} (${job.timezone})`,
     '',
-    'Respond with the reminder that should be sent to 태영님 now.',
+    'Respond with the concise message that should be delivered to 태영님 now.',
+    'If there is nothing actionable or worth notifying 태영님 about right now, output exact `NOTHING_NEW` and nothing else.',
     `Instruction: ${job.prompt}`,
     '</system-reminder>',
   ].join('\n');

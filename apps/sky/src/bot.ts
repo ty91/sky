@@ -8,6 +8,11 @@ import {
   createAttachFilesToolSpec,
 } from './agents/tools/attach-files.js';
 import {
+  LIST_TASKS_TOOL_NAME,
+  SPAWN_TASK_TOOL_NAME,
+  createBackgroundTaskToolSpecs,
+} from './agents/tools/background-task.js';
+import {
   READ_HISTORY_WINDOW_TOOL_NAME,
   SEARCH_HISTORY_TOOL_NAME,
   createHistoryToolSpecs,
@@ -26,6 +31,10 @@ import {
 } from './conversation/service.js';
 import type { SegmentRolloverContext, SegmentSteward } from './conversation/steward.js';
 import { openConversationStore } from './conversation/store.js';
+import {
+  createBackgroundTaskRunner,
+  type BackgroundTaskRunner,
+} from './conversation/task-runner.js';
 import type { RuntimeController } from './runtime/controller.js';
 import { createRuntimeAdmin, type RuntimeAdmin } from './runtime/admin.js';
 import {
@@ -33,7 +42,10 @@ import {
   type ScheduledJobScheduler,
   type ScheduledJobSchedulerOptions,
 } from './scheduler/loop.js';
-import { createNativeScheduledDispatcher } from './scheduler/native-dispatcher.js';
+import {
+  createIsolatedProactiveWorker,
+  createNativeScheduledDispatcher,
+} from './scheduler/native-dispatcher.js';
 import { openScheduledJobStore } from './scheduler/store.js';
 import type { ScheduledJobStore } from './scheduler/types.js';
 import type { AgentSessionFactory } from './agents/backend/types.js';
@@ -54,6 +66,7 @@ export type BotRuntime = {
   conversationService: ConversationService;
   conversationStore: ConversationStore;
   segmentSteward: SegmentSteward;
+  backgroundTaskRunner: BackgroundTaskRunner;
   eventBus: HostEventBus;
   createConversation(options?: CreateConversationOptions): string;
   getConversation(id: string): ConversationRecord | undefined;
@@ -180,6 +193,22 @@ export async function startBotRuntime(
     });
 
   const eventBus = runtimeOptions.eventBus ?? createHostEventBus();
+  let backgroundTaskRunner: BackgroundTaskRunner | undefined;
+
+  const createWorkerAgentConfig = () =>
+    createMainAgentConfig({
+      ...agentOptions,
+      customToolNames: [
+        SEARCH_HISTORY_TOOL_NAME,
+        READ_HISTORY_WINDOW_TOOL_NAME,
+      ],
+      customToolsFactory: () =>
+        createHistoryToolSpecs({
+          store: conversationStore,
+          skyHome,
+        }),
+    });
+
   const conversationService = createConversationService({
     store: conversationStore,
     conversationManager,
@@ -189,6 +218,7 @@ export async function startBotRuntime(
     workspace: settings.workspace,
     backendName: createSession.backend,
     onBeforeSegmentRollover,
+    getTaskRunner: () => backgroundTaskRunner,
     agentConfigFactory: ({ conversationId: turnConversationId, saveTurnAttachment }) => {
       const conversationModel = conversationStore.get(turnConversationId)?.model;
       return createMainAgentConfig({
@@ -201,6 +231,8 @@ export async function startBotRuntime(
           CANCEL_SCHEDULED_TOOL_NAME,
           SEARCH_HISTORY_TOOL_NAME,
           READ_HISTORY_WINDOW_TOOL_NAME,
+          SPAWN_TASK_TOOL_NAME,
+          LIST_TASKS_TOOL_NAME,
         ],
         customToolsFactory: ({ conversationId }) => [
           createAttachFilesToolSpec({
@@ -218,16 +250,39 @@ export async function startBotRuntime(
           }),
           ...createHistoryToolSpecs({
             store: conversationStore,
+            skyHome,
+          }),
+          ...createBackgroundTaskToolSpecs({
+            getTaskRunner: () => backgroundTaskRunner,
+            sourceConversationId: conversationId,
+            skyHome,
           }),
         ],
       });
     },
   });
 
+  backgroundTaskRunner = createBackgroundTaskRunner({
+    createSession,
+    defaultCwd: settings.workspace,
+    workspace: settings.workspace,
+    skyHome,
+    conversationService,
+    eventBus,
+    runtimeController,
+    agentConfigFactory: createWorkerAgentConfig,
+  });
+
   const dispatcher = createNativeScheduledDispatcher({
     conversationService,
     scheduledJobStore,
     agent: mainAgent,
+    workspace: settings.workspace,
+    runIsolatedWorker: createIsolatedProactiveWorker({
+      createSession,
+      defaultCwd: settings.workspace,
+      agent: createWorkerAgentConfig,
+    }),
   });
   scheduledJobScheduler = createScheduledJobScheduler({
     store: scheduledJobStore,
@@ -243,6 +298,7 @@ export async function startBotRuntime(
     conversationService,
     conversationStore,
     segmentSteward: conversationService.segmentSteward,
+    backgroundTaskRunner,
     eventBus,
     createConversation(options) {
       return conversationManager.create(options);
@@ -262,6 +318,7 @@ export async function startBotRuntime(
     close() {
       closePromise ??= (async () => {
         const schedulerStopped = scheduledJobScheduler?.stop();
+        await backgroundTaskRunner?.closeAll();
         await conversationManager.closeAll();
         await schedulerStopped;
         conversationStore.close();

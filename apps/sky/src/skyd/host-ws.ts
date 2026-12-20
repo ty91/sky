@@ -41,6 +41,7 @@ const SHELL_EVENT_TYPES = new Set<HostEvent['type']>([
   'turn_interrupted',
   'turn_failed',
   'scheduler_updated',
+  'task_updated',
 ]);
 
 const THREAD_EVENT_TYPES = new Set<HostEvent['type']>([
@@ -344,7 +345,7 @@ export function createHostWebSocketHandler(
       mainConversation,
       sideChats,
       conversations,
-      activeTasks: [],
+      activeTasks: service ? service.listBackgroundTasks() : [],
       status,
       scheduledJobs,
     });
@@ -786,6 +787,18 @@ export function createHostWebSocketHandler(
         const result = await control.execute({ type: 'scheduler.job.cancel', jobId });
         eventBus.publish({ type: 'scheduler_updated' });
         return result;
+      }
+
+      case 'list_background_tasks': {
+        const service = requireConversationService();
+        return { tasks: service.listBackgroundTasks() };
+      }
+
+      case 'cancel_background_task': {
+        const service = requireConversationService();
+        const taskId = parseRequiredString(payload.taskId, 'taskId');
+        const cancelled = await service.cancelBackgroundTask(taskId);
+        return { taskId, cancelled };
       }
 
       case 'list_devices':

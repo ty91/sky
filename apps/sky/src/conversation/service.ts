@@ -23,6 +23,7 @@ import {
 } from './steward.js';
 import { MainConversationProtectedError, UnknownConversationError } from './store.js';
 import type {
+  BackgroundTaskSummary,
   ChatMessageOrigin,
   ChatMessageRecord,
   ConversationAttachmentRecord,
@@ -37,6 +38,7 @@ import type {
   CreateConversationOptions,
   ListMessagesOptions,
   ListMessagesPage,
+  MainPendingDeltaKind,
   MainPendingDeltaRecord,
   MessageSearchOptions,
   MessageSearchResult,
@@ -126,6 +128,19 @@ export type RunProactiveTurnInput = {
   agent?: AgentConfig;
 };
 
+export type DeliverProactiveMessageInput = {
+  conversationId?: string;
+  text: string;
+  deltaSummary?: string;
+  deltaKind?: MainPendingDeltaKind;
+  sourceId?: string;
+};
+
+export type BackgroundTaskControl = {
+  listTasks(): BackgroundTaskSummary[];
+  cancelTask(id: string): Promise<boolean>;
+};
+
 export type PromoteSideChatResult = {
   mainMessage: ChatMessageRecord;
   delta: MainPendingDeltaRecord;
@@ -172,6 +187,7 @@ export type ConversationServiceOptions = {
   backendName?: string;
   now?: () => number;
   onBeforeSegmentRollover?: (context: SegmentRolloverContext) => Promise<string | undefined>;
+  getTaskRunner?: () => BackgroundTaskControl | undefined;
 };
 
 export type ConversationService = {
@@ -204,6 +220,9 @@ export type ConversationService = {
     queuedMessageId: string,
   ): PromoteQueuedMessageResult | undefined;
   runProactiveTurn(input: RunProactiveTurnInput): Promise<RunProactiveTurnResult>;
+  deliverProactiveMessage(input: DeliverProactiveMessageInput): ChatMessageRecord;
+  listBackgroundTasks(): BackgroundTaskSummary[];
+  cancelBackgroundTask(id: string): Promise<boolean>;
   abortTurn(conversationId: string): Promise<boolean>;
   saveAttachment(input: SaveAttachmentInput): ConversationAttachmentRecord;
   saveTurnAttachment(
@@ -1077,6 +1096,49 @@ export function createConversationService(
         ...(finalMessage ? { assistantMessage: finalMessage } : {}),
         result,
       };
+    },
+
+    deliverProactiveMessage(input) {
+      let targetConversation = input.conversationId
+        ? store.get(input.conversationId)
+        : store.ensureMainConversation();
+      if (!targetConversation) {
+        throw new UnknownConversationError(input.conversationId!);
+      }
+
+      const message = store.appendMessage({
+        conversationId: targetConversation.id,
+        role: 'assistant',
+        origin: 'proactive',
+        status: 'completed',
+        content: input.text,
+      });
+
+      if (targetConversation.kind === 'main' && input.deltaSummary) {
+        store.enqueueMainDelta({
+          kind: input.deltaKind ?? 'proactive_delivered',
+          ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+          summary: input.deltaSummary,
+        });
+      }
+
+      eventBus.publish({
+        type: 'message_created',
+        conversationId: targetConversation.id,
+        message,
+      });
+      publishConversationUpserted(targetConversation.id);
+      return message;
+    },
+
+    listBackgroundTasks() {
+      return options.getTaskRunner?.()?.listTasks() ?? [];
+    },
+
+    async cancelBackgroundTask(id) {
+      const runner = options.getTaskRunner?.();
+      if (!runner) return false;
+      return runner.cancelTask(id);
     },
 
     async abortTurn(conversationId) {

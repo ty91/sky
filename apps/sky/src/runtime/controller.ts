@@ -1,6 +1,10 @@
 export type SupervisionMode = 'launchd' | 'foreground';
 
-export type RuntimeActivityKind = 'agent_turn' | 'scheduler_dispatch' | 'maintenance';
+export type RuntimeActivityKind =
+  | 'agent_turn'
+  | 'scheduler_dispatch'
+  | 'maintenance'
+  | 'background_task';
 
 export type RuntimeActivityLease = {
   release(): void;

@@ -29,6 +29,7 @@ type ScheduledWatermarkedJob = {
   state: 'active' | 'persistence_pending';
   completion: Promise<void>;
   observer: AbortController;
+  result?: unknown;
 };
 
 export type MaintenanceTicker = {
@@ -53,7 +54,10 @@ export type MaintenanceTickerOptions = {
   loadWeeklyReflectionWatermark?: (
     latestDueWeek: string,
   ) => string | null | Promise<string | null>;
-  recordWeeklyReflectionSuccess?: (targetKey: string) => void | Promise<void>;
+  recordWeeklyReflectionSuccess?: (
+    targetKey: string,
+    result?: unknown,
+  ) => void | Promise<void>;
   loadMonthlyReflectionWatermark?: (
     latestDueMonth: string,
   ) => string | null | Promise<string | null>;
@@ -104,7 +108,7 @@ type WatermarkedRunnerSpec = {
   latestDueKey(currentTime: number): string;
   nextKey(previousKey: string): string;
   loadWatermark(latestDue: string): string | null | Promise<string | null>;
-  recordSuccess(targetKey: string): void | Promise<void>;
+  recordSuccess(targetKey: string, result?: unknown): void | Promise<void>;
   buildRequest(targetKey: string): MaintenanceTickerSubmission;
 };
 
@@ -137,7 +141,7 @@ export function createMaintenanceTicker(options: MaintenanceTickerOptions): Main
 
     const persistSuccess = async (job: ScheduledWatermarkedJob) => {
       try {
-        await spec.recordSuccess(job.targetKey);
+        await spec.recordSuccess(job.targetKey, job.result);
         options.logger.log('info', 'maintenance', `${spec.label} maintenance watermark advanced.`, {
           operationId: job.operationId,
           [spec.targetField]: job.targetKey,
@@ -182,6 +186,7 @@ export function createMaintenanceTicker(options: MaintenanceTickerOptions): Main
       }
       if (scheduled !== job) return;
       if (operation.state === 'succeeded') {
+        job.result = operation.result;
         await persistSuccess(job);
         return;
       }
@@ -285,7 +290,8 @@ export function createMaintenanceTicker(options: MaintenanceTickerOptions): Main
           latestDueKey: latestDueWeeklyReflectionKey,
           nextKey: nextWeekKey,
           loadWatermark: (latestDue) => options.loadWeeklyReflectionWatermark!(latestDue),
-          recordSuccess: (targetKey) => options.recordWeeklyReflectionSuccess!(targetKey),
+          recordSuccess: (targetKey, result) =>
+            options.recordWeeklyReflectionSuccess!(targetKey, result),
           buildRequest: (targetKey) => ({ type: 'reflection', period: 'weekly', targetKey }),
         })
       : undefined;

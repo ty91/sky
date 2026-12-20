@@ -87,7 +87,7 @@ function ensureSchema(db: DatabaseSync): void {
       timezone        TEXT NOT NULL,
       target_channel  TEXT NOT NULL,
       thread_strategy TEXT NOT NULL DEFAULT 'main' CHECK (thread_strategy IN ('main', 'new-root')),
-      delivery_mode   TEXT NOT NULL CHECK (delivery_mode = 'agent'),
+      delivery_mode   TEXT NOT NULL DEFAULT 'agent' CHECK (delivery_mode IN ('direct', 'agent')),
       prompt          TEXT NOT NULL,
       status          TEXT NOT NULL CHECK (status IN ('pending', 'running', 'done', 'cancelled', 'failed')),
       created_at      INTEGER NOT NULL,
@@ -116,7 +116,11 @@ function ensureSchema(db: DatabaseSync): void {
   const tableDef = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_jobs'")
     .get() as { sql?: string } | undefined;
-  if (tableDef?.sql && tableDef.sql.includes("thread_strategy = 'new-root'")) {
+  if (
+    tableDef?.sql &&
+    (tableDef.sql.includes("thread_strategy = 'new-root'") ||
+      tableDef.sql.includes("delivery_mode = 'agent'"))
+  ) {
     db.exec('PRAGMA foreign_keys = OFF');
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -130,7 +134,7 @@ function ensureSchema(db: DatabaseSync): void {
           timezone        TEXT NOT NULL,
           target_channel  TEXT NOT NULL,
           thread_strategy TEXT NOT NULL DEFAULT 'main' CHECK (thread_strategy IN ('main', 'new-root')),
-          delivery_mode   TEXT NOT NULL CHECK (delivery_mode = 'agent'),
+          delivery_mode   TEXT NOT NULL DEFAULT 'agent' CHECK (delivery_mode IN ('direct', 'agent')),
           prompt          TEXT NOT NULL,
           status          TEXT NOT NULL CHECK (status IN ('pending', 'running', 'done', 'cancelled', 'failed')),
           created_at      INTEGER NOT NULL,
@@ -306,6 +310,7 @@ export function openScheduledJobStore(
   return {
     create(job: NewScheduledJob): ScheduledJob {
       const threadStrategy = job.threadStrategy ?? 'main';
+      const deliveryMode = job.deliveryMode ?? 'agent';
       handles.createStmt.run(
         job.id,
         job.title,
@@ -315,7 +320,7 @@ export function openScheduledJobStore(
         job.timezone,
         job.targetChannel,
         threadStrategy,
-        job.deliveryMode,
+        deliveryMode,
         job.prompt,
         job.createdAt,
       );
@@ -323,6 +328,7 @@ export function openScheduledJobStore(
       return {
         ...job,
         threadStrategy,
+        deliveryMode,
         cronExpr: job.cronExpr ?? null,
         status: 'pending',
         lastRunAt: null,

@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { formatKstTimestamp } from '../../conversation/context-envelope.js';
 import type { ConversationStore, MessageSearchScope } from '../../conversation/types.js';
+import type { SkyHome } from '../../sky-home.js';
 import type { AgentToolSpec } from '../backend/types.js';
+import { gateToolOutput } from './output-gate.js';
 
 export const SEARCH_HISTORY_TOOL_NAME = 'search_history';
 export const READ_HISTORY_WINDOW_TOOL_NAME = 'read_history_window';
@@ -14,6 +16,8 @@ const MAX_WINDOW_TOTAL = 30;
 
 export type HistoryToolDependencies = {
   store: ConversationStore;
+  skyHome?: SkyHome;
+  maxOutputChars?: number;
 };
 
 type SearchHistoryInput = {
@@ -121,7 +125,7 @@ export function createHistoryToolSpecs(deps: HistoryToolDependencies): AgentTool
           };
         });
 
-        const text =
+        const rawText =
           matches.length === 0
             ? 'No matching messages found.'
             : matches
@@ -133,12 +137,26 @@ export function createHistoryToolSpecs(deps: HistoryToolDependencies): AgentTool
                 })
                 .join('\n');
 
+        const gated = gateToolOutput({
+          text: rawText,
+          skyHome: deps.skyHome,
+          label: SEARCH_HISTORY_TOOL_NAME,
+          ...(deps.maxOutputChars !== undefined ? { maxChars: deps.maxOutputChars } : {}),
+        });
+
         return {
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: gated.text }],
           details: {
             query,
             count: matches.length,
             matches,
+            ...(gated.spilled
+              ? {
+                  spilled: true,
+                  originalChars: gated.originalChars,
+                  ...(gated.spillPath !== undefined ? { spillPath: gated.spillPath } : {}),
+                }
+              : {}),
           },
         };
       },
@@ -194,7 +212,7 @@ export function createHistoryToolSpecs(deps: HistoryToolDependencies): AgentTool
           };
         });
 
-        const text =
+        const rawText =
           formattedMessages.length === 0
             ? `No messages found around seq ${input.aroundSeq} in conversation ${conversation.id}.`
             : formattedMessages
@@ -204,8 +222,15 @@ export function createHistoryToolSpecs(deps: HistoryToolDependencies): AgentTool
                 )
                 .join('\n\n');
 
+        const gated = gateToolOutput({
+          text: rawText,
+          skyHome: deps.skyHome,
+          label: READ_HISTORY_WINDOW_TOOL_NAME,
+          ...(deps.maxOutputChars !== undefined ? { maxChars: deps.maxOutputChars } : {}),
+        });
+
         return {
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: gated.text }],
           details: {
             conversationId: conversation.id,
             conversationKind: conversation.kind,
@@ -213,6 +238,13 @@ export function createHistoryToolSpecs(deps: HistoryToolDependencies): AgentTool
             aroundSeq: Math.floor(input.aroundSeq),
             count: formattedMessages.length,
             messages: formattedMessages,
+            ...(gated.spilled
+              ? {
+                  spilled: true,
+                  originalChars: gated.originalChars,
+                  ...(gated.spillPath !== undefined ? { spillPath: gated.spillPath } : {}),
+                }
+              : {}),
           },
         };
       },

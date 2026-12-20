@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidCronExpr, nextCronRun } from '../../scheduler/cron.js';
-import type { ScheduledJobStore } from '../../scheduler/types.js';
+import type { ScheduledJobDeliveryMode, ScheduledJobStore } from '../../scheduler/types.js';
 import type { AgentToolSpec } from '../backend/types.js';
 
 const REMINDER_TIMEZONE = 'Asia/Seoul';
@@ -23,6 +23,7 @@ type ScheduleReminderInput = {
   prompt: string;
   title?: string;
   channelId?: string;
+  deliveryMode?: ScheduledJobDeliveryMode;
 };
 
 const SCHEDULE_REMINDER_INPUT_SCHEMA = {
@@ -39,13 +40,19 @@ const SCHEDULE_REMINDER_INPUT_SCHEMA = {
     .describe(
       'For a recurring reminder: a standard 5-field cron expression (minute hour day-of-month month day-of-week), evaluated in Asia/Seoul. Example: "30 8 * * *" runs every day at 08:30 KST. Provide either `when` or `cron`, not both.',
     ),
-  prompt: z.string().min(1).describe('Instruction for the agent turn that will produce the reminder.'),
+  prompt: z.string().min(1).describe('Reminder message text (for `direct`) or instruction for the agent turn (for `agent`).'),
   title: z.string().min(1).optional().describe('Short human-readable reminder title.'),
   channelId: z
     .string()
     .min(1)
     .optional()
     .describe('Optional target channel identifier. Defaults to the current conversation channel.'),
+  deliveryMode: z
+    .enum(['direct', 'agent'])
+    .optional()
+    .describe(
+      'Delivery mode: `direct` delivers `prompt` directly to the main conversation with 0 LLM calls; `agent` runs an isolated worker first and suppresses silence (`NOTHING_NEW`). Defaults to `agent`.',
+    ),
 };
 
 function parseWhen(value: string): number | undefined {
@@ -91,6 +98,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
 
         const targetChannel = input.channelId?.trim() || deps.channelId || 'app';
         const title = input.title?.trim() || '리마인더';
+        const deliveryMode: ScheduledJobDeliveryMode = input.deliveryMode ?? 'agent';
 
         if (cronExpr) {
           if (!isValidCronExpr(cronExpr)) {
@@ -115,7 +123,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
             timezone: REMINDER_TIMEZONE,
             targetChannel,
             threadStrategy: 'main',
-            deliveryMode: 'agent',
+            deliveryMode,
             prompt: input.prompt,
             createdAt: currentTime,
           });
@@ -134,6 +142,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
               nextRun: new Date(job.nextRunAt).toISOString(),
               timezone: job.timezone,
               channelId: job.targetChannel,
+              ...(input.deliveryMode !== undefined ? { deliveryMode: job.deliveryMode } : {}),
             },
           };
         }
@@ -159,7 +168,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
           timezone: REMINDER_TIMEZONE,
           targetChannel,
           threadStrategy: 'main',
-          deliveryMode: 'agent',
+          deliveryMode,
           prompt: input.prompt,
           createdAt: currentTime,
         });
@@ -177,6 +186,7 @@ export function createScheduledToolSpecs(deps: ScheduledToolDependencies): Agent
             when: new Date(job.nextRunAt).toISOString(),
             timezone: job.timezone,
             channelId: job.targetChannel,
+            ...(input.deliveryMode !== undefined ? { deliveryMode: job.deliveryMode } : {}),
           },
         };
       },
