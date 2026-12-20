@@ -24,6 +24,13 @@ import type {
 } from './operations.js';
 import type { DaemonStatus } from './types.js';
 import type { WorkspacePromptSnapshot } from '../workspace-prompts.js';
+import {
+  InvalidMemoryPathError,
+  type MemoryDocumentSnapshot,
+  type WorkspaceMemoryOverview,
+} from '../workspace-memory.js';
+import { isMonthKey, isWeekKey } from '../agents/reflection/period.js';
+import type { DreamStep } from '../agents/dream/agent.js';
 import type {
   HostIdentity,
   LocalTokenGrant,
@@ -49,6 +56,10 @@ export type ControlDependencies = {
   protectSensitiveValues?: (values: readonly string[]) => void;
   getDiagnostics?: () => DiagnosticsReport | Promise<DiagnosticsReport>;
   getWorkspacePrompts?: () => WorkspacePromptSnapshot | Promise<WorkspacePromptSnapshot>;
+  getWorkspaceMemory?: () => WorkspaceMemoryOverview | Promise<WorkspaceMemoryOverview>;
+  readWorkspaceMemoryFile?: (
+    relativePath: string,
+  ) => MemoryDocumentSnapshot | Promise<MemoryDocumentSnapshot>;
   connections?: {
     get(): ConnectionsSnapshot;
     check(target: ConnectionTarget): Promise<ConnectionsSnapshot>;
@@ -85,6 +96,8 @@ export type ControlExecuteRequest =
   | { type: 'scheduler.job.cancel'; jobId: string }
   | { type: 'diagnostics' }
   | { type: 'workspace.prompts.get' }
+  | { type: 'workspace.memory.get' }
+  | { type: 'workspace.memory.file'; path: string }
   | { type: 'connections.get' }
   | { type: 'connections.check'; target: ConnectionTarget }
   | { type: 'configuration.get' }
@@ -120,7 +133,11 @@ export type ControlExecuteResult<Request extends ControlExecuteRequest> =
               ? DiagnosticsReport
               : Request extends { type: 'workspace.prompts.get' }
                 ? WorkspacePromptSnapshot
-                : Request extends { type: 'connections.get' } | { type: 'connections.check' }
+                : Request extends { type: 'workspace.memory.get' }
+                  ? WorkspaceMemoryOverview
+                  : Request extends { type: 'workspace.memory.file' }
+                    ? MemoryDocumentSnapshot
+                    : Request extends { type: 'connections.get' } | { type: 'connections.check' }
                   ? ConnectionsSnapshot
                   : Request extends
                       | { type: 'configuration.get' }
@@ -252,9 +269,37 @@ function parseSecretValue(value: unknown): SecretValueBody {
   return { value: value.value as string };
 }
 
+const VALID_DREAM_STEPS = new Set<DreamStep>([
+  'digest',
+  'synthesize',
+  'tidy',
+  'summarize',
+  'knowledge',
+]);
+
 function parseOperationRequest(value: unknown): OperationRequest | undefined {
   if (!isRecord(value)) return undefined;
   if (value.type === 'memory' && Object.keys(value).length === 1) return { type: 'memory' };
+  if (value.type === 'reflection') {
+    if (value.period !== 'weekly' && value.period !== 'monthly') return undefined;
+    if (
+      value.targetKey !== undefined &&
+      (typeof value.targetKey !== 'string' ||
+        (value.period === 'weekly'
+          ? !isWeekKey(value.targetKey)
+          : !isMonthKey(value.targetKey)))
+    ) {
+      return undefined;
+    }
+    if (Object.keys(value).some((key) => key !== 'type' && key !== 'period' && key !== 'targetKey')) {
+      return undefined;
+    }
+    return {
+      type: 'reflection',
+      period: value.period,
+      ...(typeof value.targetKey === 'string' ? { targetKey: value.targetKey } : {}),
+    };
+  }
   if (value.type !== 'dream') return undefined;
   if (
     value.date !== undefined &&
@@ -262,7 +307,10 @@ function parseOperationRequest(value: unknown): OperationRequest | undefined {
   ) {
     return undefined;
   }
-  if (value.step !== undefined && value.step !== 'summarize' && value.step !== 'knowledge') {
+  if (
+    value.step !== undefined &&
+    (typeof value.step !== 'string' || !VALID_DREAM_STEPS.has(value.step as DreamStep))
+  ) {
     return undefined;
   }
   if (Object.keys(value).some((key) => key !== 'type' && key !== 'date' && key !== 'step')) {
@@ -271,7 +319,7 @@ function parseOperationRequest(value: unknown): OperationRequest | undefined {
   return {
     type: 'dream',
     ...(typeof value.date === 'string' ? { date: value.date } : {}),
-    ...(value.step === 'summarize' || value.step === 'knowledge' ? { step: value.step } : {}),
+    ...(typeof value.step === 'string' ? { step: value.step as DreamStep } : {}),
   };
 }
 
@@ -281,6 +329,7 @@ function terminalOperation(state: OperationRecord['state']): boolean {
 
 function translateError(error: unknown): ControlError {
   if (error instanceof ControlError) return error;
+  if (error instanceof InvalidMemoryPathError) return new ControlError('invalid_path');
   if (error instanceof ConfigurationError) return new ControlError(error.code, error.details);
   if (error instanceof LogCursorNotFoundError) return new ControlError('log_cursor_expired');
   return new ControlError('internal_error');
@@ -396,6 +445,12 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
           case 'workspace.prompts.get':
             if (!dependencies.getWorkspacePrompts) throw new ControlError('not_found');
             return asResult<Request>(await dependencies.getWorkspacePrompts());
+          case 'workspace.memory.get':
+            if (!dependencies.getWorkspaceMemory) throw new ControlError('not_found');
+            return asResult<Request>(await dependencies.getWorkspaceMemory());
+          case 'workspace.memory.file':
+            if (!dependencies.readWorkspaceMemoryFile) throw new ControlError('not_found');
+            return asResult<Request>(await dependencies.readWorkspaceMemoryFile(request.path));
           case 'connections.get':
             if (!dependencies.connections) throw new ControlError('not_found');
             return asResult<Request>(dependencies.connections.get());

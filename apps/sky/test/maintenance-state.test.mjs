@@ -26,6 +26,8 @@ function withFixture(run) {
   try {
     prepareSkyHome(home);
     mkdirSync(path.join(workspace, 'memory', 'episodes', 'daily'), { recursive: true });
+    mkdirSync(path.join(workspace, 'memory', 'episodes', 'weekly'), { recursive: true });
+    mkdirSync(path.join(workspace, 'memory', 'episodes', 'monthly'), { recursive: true });
     return run({ root, home, workspace });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -52,8 +54,13 @@ test('maintenance state bootstraps the latest completed daily episode once', () 
   });
 });
 
-test('maintenance state atomically advances the successful dream target date', () => {
+test('maintenance state atomically advances dream, weeklyReflection, and monthlyReflection watermarks', () => {
   withFixture(({ home, workspace }) => {
+    const weeklyDir = path.join(workspace, 'memory', 'episodes', 'weekly');
+    const monthlyDir = path.join(workspace, 'memory', 'episodes', 'monthly');
+    writeFileSync(path.join(weeklyDir, '2026-W31.md'), 'w31');
+    writeFileSync(path.join(monthlyDir, '2026-07.md'), 'm07');
+
     const store = createMaintenanceStateStore(home);
     assert.equal(store.loadOrBootstrap(workspace, '2026-08-08'), null);
     const firstInode = statSync(home.maintenanceStateFile).ino;
@@ -67,6 +74,31 @@ test('maintenance state atomically advances the successful dream target date', (
       (error) =>
         error instanceof MaintenanceStateError && error.code === 'maintenance_state_invalid',
     );
+
+    assert.equal(store.loadOrBootstrapWeeklyReflection(workspace, '2026-W32'), '2026-W31');
+    store.recordWeeklyReflectionSuccess('2026-W32');
+    assert.equal(store.loadOrBootstrapWeeklyReflection(workspace, '2026-W33'), '2026-W32');
+    assert.throws(
+      () => store.recordWeeklyReflectionSuccess('2026-W31'),
+      (error) =>
+        error instanceof MaintenanceStateError && error.code === 'maintenance_state_invalid',
+    );
+
+    assert.equal(store.loadOrBootstrapMonthlyReflection(workspace, '2026-08'), '2026-07');
+    store.recordMonthlyReflectionSuccess('2026-08');
+    assert.equal(store.loadOrBootstrapMonthlyReflection(workspace, '2026-09'), '2026-08');
+    assert.throws(
+      () => store.recordMonthlyReflectionSuccess('2026-07'),
+      (error) =>
+        error instanceof MaintenanceStateError && error.code === 'maintenance_state_invalid',
+    );
+
+    assert.deepEqual(JSON.parse(readFileSync(home.maintenanceStateFile, 'utf8')), {
+      schemaVersion: 1,
+      dream: { lastSuccessfulTargetDate: '2026-08-08' },
+      weeklyReflection: { lastSuccessfulTargetKey: '2026-W32' },
+      monthlyReflection: { lastSuccessfulTargetKey: '2026-08' },
+    });
   });
 });
 

@@ -229,11 +229,23 @@ function defineV7StoreTests(name, createStore) {
         [sideRecent.id, sidePinned.id],
       );
 
+      const streamingMainMsg = store.appendMessage({
+        conversationId: main.id,
+        role: 'assistant',
+        status: 'streaming',
+        content: '아직 스트리밍 중',
+        createdAt: 2600,
+      });
+      assert.equal(streamingMainMsg.status, 'streaming');
+
       const memoryMessages = store.listMessagesForMemory();
       assert.deepEqual(
         memoryMessages.map((msg) => msg.id),
         [mainMsg.id, includedSideMsg.id],
       );
+      assert.equal(memoryMessages[0].conversationKind, 'main');
+      assert.equal(memoryMessages[1].conversationKind, 'side');
+      assert.equal(memoryMessages[1].conversationTitle, 'Pinned Side');
       assert.deepEqual(
         store.listMessagesForMemory({ afterSeq: mainMsg.seq }).map((msg) => msg.id),
         [includedSideMsg.id],
@@ -242,6 +254,16 @@ function defineV7StoreTests(name, createStore) {
         store.listMessagesForMemory({ startTime: 2000, endTime: 3000 }).map((msg) => msg.id),
         [includedSideMsg.id],
       );
+      assert.deepEqual(
+        store.listMessagesForMemory({ startTime: 2000, endTime: 2500 }).map((msg) => msg.id),
+        [],
+      );
+
+      assert.equal(store.getMeta('l2_memory_cursor_seq'), undefined);
+      store.setMeta('l2_memory_cursor_seq', '42');
+      assert.equal(store.getMeta('l2_memory_cursor_seq'), '42');
+      store.setMeta('l2_memory_cursor_seq', '99');
+      assert.equal(store.getMeta('l2_memory_cursor_seq'), '99');
 
       const nested = store.create({
         id: 'side-nested',

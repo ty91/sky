@@ -35,6 +35,7 @@ import type {
   ListMessagesPage,
   MainPendingDeltaKind,
   MainPendingDeltaRecord,
+  MemoryMessageRecord,
   MemoryPolicy,
   MessageSearchOptions,
   MessageSearchResult,
@@ -802,6 +803,8 @@ function ensureSchema(db: DatabaseSync, createId: () => string): void {
 }
 
 type StoreStatements = {
+  getMeta: StatementSync;
+  setMeta: StatementSync;
   getConversation: StatementSync;
   getMainConversation: StatementSync;
   insertConversation: StatementSync;
@@ -1003,6 +1006,10 @@ export function openConversationStore(
   if (dbPath !== ':memory:') secureSqliteFiles(dbPath);
 
   const statements: StoreStatements = {
+    getMeta: db.prepare('SELECT value FROM host_meta WHERE key = ?'),
+    setMeta: db.prepare(
+      'INSERT INTO host_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+    ),
     getConversation: db.prepare(
       'SELECT id, title, source, kind, memory_policy, parent_message_id, pinned_at, model, archived_at, last_message_at, last_read_seq, created_at, updated_at FROM conversations WHERE id = ?',
     ),
@@ -1230,6 +1237,15 @@ export function openConversationStore(
   const store: ConversationStore = {
     getHostId(): string {
       return hostId;
+    },
+
+    getMeta(key: string): string | undefined {
+      const row = statements.getMeta.get(key) as { value: string } | undefined;
+      return row?.value;
+    },
+
+    setMeta(key: string, value: string): void {
+      statements.setMeta.run(key, value);
     },
 
     ensureMainConversation(): ConversationRecord {
@@ -1583,8 +1599,8 @@ export function openConversationStore(
       return combined.map(messageFromRow);
     },
 
-    listMessagesForMemory(listOptions: ListMessagesForMemoryOptions = {}): ChatMessageRecord[] {
-      const conditions = ["c.memory_policy = 'include'"];
+    listMessagesForMemory(listOptions: ListMessagesForMemoryOptions = {}): MemoryMessageRecord[] {
+      const conditions = ["c.memory_policy = 'include'", "m.status = 'completed'"];
       const params: Array<string | number> = [];
 
       if (listOptions.afterSeq !== undefined) {
@@ -1596,7 +1612,7 @@ export function openConversationStore(
         params.push(listOptions.startTime);
       }
       if (listOptions.endTime !== undefined) {
-        conditions.push('m.created_at <= ?');
+        conditions.push('m.created_at < ?');
         params.push(listOptions.endTime);
       }
 
@@ -1607,15 +1623,19 @@ export function openConversationStore(
 
       const rows = db
         .prepare(`
-          SELECT m.*
+          SELECT m.*, c.kind AS conversation_kind, c.title AS conversation_title
           FROM conversation_messages m
           JOIN conversations c ON c.id = m.conversation_id
           WHERE ${conditions.join(' AND ')}
           ORDER BY m.seq ASC${limitClause}
         `)
-        .all(...params) as MessageRow[];
+        .all(...params) as SearchMessageRow[];
 
-      return rows.map(messageFromRow);
+      return rows.map((row) => ({
+        ...messageFromRow(row),
+        conversationKind: normalizeKind(row.conversation_kind),
+        ...(row.conversation_title !== null ? { conversationTitle: row.conversation_title } : {}),
+      }));
     },
 
     searchMessages(searchOptions: MessageSearchOptions): MessageSearchResult[] {
@@ -1977,6 +1997,7 @@ export function createInMemoryConversationStore(
 ): ConversationStore {
   const createId = options.createId ?? newConversationId;
   const hostId = randomUUID();
+  const meta = new Map<string, string>([['host_id', hostId]]);
   const conversations = new Map<string, Omit<ConversationRecord, 'links'>>();
   const links = new Map<string, { id: string; link: ConversationLink }>();
   const sessions = new Map<
@@ -2036,6 +2057,14 @@ export function createInMemoryConversationStore(
   return {
     getHostId() {
       return hostId;
+    },
+
+    getMeta(key) {
+      return meta.get(key);
+    },
+
+    setMeta(key, value) {
+      meta.set(key, value);
     },
 
     ensureMainConversation() {
@@ -2388,17 +2417,27 @@ export function createInMemoryConversationStore(
 
     listMessagesForMemory(listOptions = {}) {
       let filtered = messages
-        .filter((msg) => conversations.get(msg.conversationId)?.memoryPolicy === 'include')
+        .filter((msg) => {
+          const conversation = conversations.get(msg.conversationId);
+          return conversation?.memoryPolicy === 'include' && msg.status === 'completed';
+        })
         .filter((msg) => (listOptions.afterSeq !== undefined ? msg.seq > listOptions.afterSeq : true))
         .filter((msg) => (listOptions.startTime !== undefined ? msg.createdAt >= listOptions.startTime : true))
-        .filter((msg) => (listOptions.endTime !== undefined ? msg.createdAt <= listOptions.endTime : true))
+        .filter((msg) => (listOptions.endTime !== undefined ? msg.createdAt < listOptions.endTime : true))
         .sort((a, b) => a.seq - b.seq);
 
       if (listOptions.limit !== undefined) {
         filtered = filtered.slice(0, Math.max(0, listOptions.limit));
       }
 
-      return filtered.map((msg) => ({ ...msg }));
+      return filtered.map((msg) => {
+        const conversation = conversations.get(msg.conversationId)!;
+        return {
+          ...msg,
+          conversationKind: conversation.kind,
+          ...(conversation.title !== undefined ? { conversationTitle: conversation.title } : {}),
+        };
+      });
     },
 
     searchMessages(searchOptions) {

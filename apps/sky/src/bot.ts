@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveAgentSessionFactory } from './agents/backend/index.js';
 import { createMainAgentConfig } from './agents/main.js';
+import { runMemoryAgent } from './agents/memory/agent.js';
 import {
   ATTACH_FILES_TOOL_NAME,
   createAttachFilesToolSpec,
@@ -23,7 +24,7 @@ import {
   createConversationService,
   type ConversationService,
 } from './conversation/service.js';
-import type { SegmentSteward } from './conversation/steward.js';
+import type { SegmentRolloverContext, SegmentSteward } from './conversation/steward.js';
 import { openConversationStore } from './conversation/store.js';
 import type { RuntimeController } from './runtime/controller.js';
 import { createRuntimeAdmin, type RuntimeAdmin } from './runtime/admin.js';
@@ -38,9 +39,11 @@ import type { ScheduledJobStore } from './scheduler/types.js';
 import type { AgentSessionFactory } from './agents/backend/types.js';
 import type {
   ConversationRecord,
+  ConversationStore,
   ConversationTurnOptions,
   ConversationTurnResult,
   CreateConversationOptions,
+  MemoryMessageRecord,
 } from './conversation/types.js';
 import type { Settings } from './settings.js';
 import { createSkyHome, type SkyHome } from './sky-home.js';
@@ -49,6 +52,7 @@ import type { ClaudeQueryDiagnostics } from './agents/backend/claude-observabili
 export type BotRuntime = {
   admin: RuntimeAdmin;
   conversationService: ConversationService;
+  conversationStore: ConversationStore;
   segmentSteward: SegmentSteward;
   eventBus: HostEventBus;
   createConversation(options?: CreateConversationOptions): string;
@@ -61,6 +65,7 @@ export type BotRuntimeOptions = {
   claudeDiagnostics?: ClaudeQueryDiagnostics;
   createSession?: AgentSessionFactory;
   eventBus?: HostEventBus;
+  onBeforeSegmentRollover?: (context: SegmentRolloverContext) => Promise<string | undefined>;
   scheduler?: Pick<ScheduledJobSchedulerOptions, 'now' | 'setInterval' | 'clearInterval'>;
 };
 
@@ -134,6 +139,46 @@ export async function startBotRuntime(
     createSession,
   });
 
+  const onBeforeSegmentRollover =
+    runtimeOptions.onBeforeSegmentRollover ??
+    (async (context: SegmentRolloverContext): Promise<string | undefined> => {
+      const conversation = conversationStore.get(context.conversationId);
+      if (conversation?.memoryPolicy === 'exclude') {
+        return undefined;
+      }
+      const memoryMessages: MemoryMessageRecord[] = context.messages
+        .filter((message) => message.status === 'completed' && message.content.trim().length > 0)
+        .map((message) => ({
+          ...message,
+          conversationKind: conversation?.kind ?? 'main',
+          ...(conversation?.title !== undefined ? { conversationTitle: conversation.title } : {}),
+        }));
+      if (memoryMessages.length === 0) {
+        return undefined;
+      }
+      const ephemeralManager = createConversationManager({
+        defaultCwd: settings.workspace,
+        createSession,
+      });
+      try {
+        const result = await runMemoryAgent({
+          conversationManager: ephemeralManager,
+          workspace: settings.workspace,
+          store: conversationStore,
+          messages: memoryMessages,
+          reason: `segment_rollover:${context.reason}`,
+          model: settings.model,
+        });
+        return result.handoffSummary;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.warn(`[segment-steward] L2 handoff failed, falling back: ${reason}`);
+        return undefined;
+      } finally {
+        await ephemeralManager.closeAll();
+      }
+    });
+
   const eventBus = runtimeOptions.eventBus ?? createHostEventBus();
   const conversationService = createConversationService({
     store: conversationStore,
@@ -143,6 +188,7 @@ export async function startBotRuntime(
     skyHome,
     workspace: settings.workspace,
     backendName: createSession.backend,
+    onBeforeSegmentRollover,
     agentConfigFactory: ({ conversationId: turnConversationId, saveTurnAttachment }) => {
       const conversationModel = conversationStore.get(turnConversationId)?.model;
       return createMainAgentConfig({
@@ -195,6 +241,7 @@ export async function startBotRuntime(
   return {
     admin: createRuntimeAdmin(conversationManager, scheduledJobStore),
     conversationService,
+    conversationStore,
     segmentSteward: conversationService.segmentSteward,
     eventBus,
     createConversation(options) {

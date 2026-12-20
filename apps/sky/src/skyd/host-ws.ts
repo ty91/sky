@@ -767,6 +767,14 @@ export function createHostWebSocketHandler(
       case 'get_prompts':
         return control.execute({ type: 'workspace.prompts.get' });
 
+      case 'get_memory_overview':
+        return control.execute({ type: 'workspace.memory.get' });
+
+      case 'get_memory_file': {
+        const relativePath = parseRequiredString(payload.path, 'path');
+        return control.execute({ type: 'workspace.memory.file', path: relativePath });
+      }
+
       case 'get_diagnostics':
         return control.execute({ type: 'diagnostics' });
 

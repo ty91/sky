@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createClaudeAgentSdkSessionFactory } from '../dist/agents/backend/claude.js';
@@ -62,7 +62,7 @@ function createFakeSessionFactory(onPrompt, { onAbort } = {}) {
   );
 }
 
-test('ConversationService streams text_delta and tool_activity, persists transcript, and deduplicates commandId', async () => {
+test('ConversationService streams text_delta and tool_activity, stores L1 in SQLite without duplicate transcripts, and deduplicates commandId', async () => {
   const { rootDir, skyHome } = createTempSkyHome();
   const store = openConversationStore(skyHome);
   const eventBus = createHostEventBus();
@@ -147,10 +147,7 @@ test('ConversationService streams text_delta and tool_activity, persists transcr
     assert.equal(messages[1].content, '안녕 태영님');
 
     const transcriptPath = path.join(skyHome.transcriptsDir, conv.id, 'fake-session-1.md');
-    assert.equal(existsSync(transcriptPath), true);
-    const transcriptContent = readFileSync(transcriptPath, 'utf8');
-    assert.ok(transcriptContent.includes('이 파일 봐줘'));
-    assert.ok(transcriptContent.includes('안녕 태영님'));
+    assert.equal(existsSync(transcriptPath), false);
 
     assert.ok(events.some((e) => e.type === 'turn_started' && e.turnId === first.turnId));
     assert.deepEqual(

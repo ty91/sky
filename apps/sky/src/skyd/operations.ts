@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import type { DreamStep } from '../agents/dream/agent.js';
+import type { ReflectionPeriod } from '../agents/reflection/agent.js';
 import type { RuntimeController } from '../runtime/controller.js';
 import type { JsonlLogger } from './logger.js';
 
-export type OperationKind = 'memory' | 'dream';
+export type OperationKind = 'memory' | 'dream' | 'reflection';
 export type OperationState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export type OperationRequest =
   | { type: 'memory' }
-  | { type: 'dream'; date?: string; step?: 'summarize' | 'knowledge' };
+  | { type: 'dream'; date?: string; step?: DreamStep }
+  | { type: 'reflection'; period: ReflectionPeriod; targetKey?: string };
 
 export type OperationError = {
   code: 'operation_failed';
@@ -97,6 +100,7 @@ const DEFAULT_EVENT_LIMIT = 1_000;
 const DEFAULT_TIMEOUTS: OperationTimeouts = {
   memory: 10 * 60 * 1_000,
   dream: 60 * 60 * 1_000,
+  reflection: 30 * 60 * 1_000,
 };
 const OPERATION_TIMEOUT_REASON = 'operation_timeout';
 

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { TranscriptWriter } from '../agents/memory/transcript.js';
 import type { AgentConfig } from '../agents/types.js';
 import type { RuntimeController } from '../runtime/controller.js';
 import {
@@ -372,7 +371,6 @@ export function createConversationService(
       userMessageSeq: userMessage.seq,
       userText: params.text,
       attachments: resolvedAttachments,
-      transcriptUserText: params.text,
       agent,
       lease,
     });
@@ -480,7 +478,6 @@ export function createConversationService(
     userMessageSeq?: number;
     userText: string;
     attachments?: ConversationAttachmentRecord[];
-    transcriptUserText?: string;
     agent: AgentConfig;
     lease: ReturnType<NonNullable<typeof runtimeController>['lease']>;
   }): Promise<ConversationTurnResult> {
@@ -492,7 +489,6 @@ export function createConversationService(
       userMessageSeq,
       userText,
       attachments,
-      transcriptUserText,
       agent,
       lease,
     } = params;
@@ -506,11 +502,6 @@ export function createConversationService(
       tools: [],
     };
     activeTurns.set(conversationId, activeTurn);
-
-    const transcript = new TranscriptWriter(conversationId, skyHome);
-    if (transcriptUserText !== undefined) {
-      transcript.appendUser(transcriptUserText);
-    }
 
     return (async (): Promise<ConversationTurnResult> => {
       let shouldDrainQueue = false;
@@ -566,9 +557,6 @@ export function createConversationService(
               delta,
             });
           },
-          onMessage: (message) => {
-            transcript.appendAssistant(message);
-          },
           onToolStart: (tool) => {
             activeTurn.tools.push({
               toolCallId: tool.toolCallId,
@@ -616,10 +604,6 @@ export function createConversationService(
 
         if (result.kind === 'ok') {
           const finalContent = result.text || activeTurn.text;
-          if (result.messages.length === 0 && finalContent) {
-            transcript.appendAssistant(finalContent);
-          }
-          transcript.setSessionId(result.handle.sessionId);
 
           const updated = store.updateMessage(assistantMessageId, {
             content: finalContent,

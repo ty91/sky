@@ -68,7 +68,7 @@ test('memory and dream are thin operation clients with status and watch reattach
     assert.equal(JSON.parse(status.stdout).operation.state, 'succeeded');
 
     const dream = await runCli(
-      ['dream', '--date', '2026-08-01', '--step', 'summarize', '--detach'],
+      ['dream', '--date', '2026-08-01', '--step', 'digest', '--detach'],
       homeDir,
     );
     assert.equal(dream.code, 0, dream.stderr);
@@ -78,6 +78,20 @@ test('memory and dream are thin operation clients with status and watch reattach
     assert.equal(watched.code, 0, watched.stderr);
     const events = watched.stdout.trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(events.at(-1).type, 'succeeded');
+
+    const reflectWeekly = await runCli(
+      ['reflect', '--period', 'weekly', '--key', '2026-W32'],
+      homeDir,
+    );
+    assert.equal(reflectWeekly.code, 0, reflectWeekly.stderr);
+    assert.ok(reflectWeekly.stdout.includes('Operation succeeded.'));
+
+    const reflectMonthly = await runCli(
+      ['reflect', '--period', 'monthly', '--key', '2026-07'],
+      homeDir,
+    );
+    assert.equal(reflectMonthly.code, 0, reflectMonthly.stderr);
+    assert.ok(reflectMonthly.stdout.includes('Operation succeeded.'));
   } finally {
     await daemon.close();
     await rm(homeDir, { recursive: true, force: true });

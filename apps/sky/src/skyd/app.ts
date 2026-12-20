@@ -56,6 +56,14 @@ import { openScheduledJobStore } from '../scheduler/store.js';
 import type { ScheduledJobStore } from '../scheduler/types.js';
 import { inspectWorkspacePrompts } from '../workspace-prompts.js';
 import {
+  inspectWorkspaceMemory,
+  readWorkspaceMemoryFile,
+} from '../workspace-memory.js';
+import {
+  L2_MEMORY_CURSOR_META_KEY,
+  parseMemoryCursorSeq,
+} from '../agents/memory/agent.js';
+import {
   connectionTargetForSecret,
   createConnections,
   type ConnectionsOptions,
@@ -263,7 +271,10 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     logger,
     run:
       options.runOperation ??
-      createMaintenanceOperationRunner(paths, logger, configuration, { claudeDiagnostics }),
+      createMaintenanceOperationRunner(paths, logger, configuration, {
+        claudeDiagnostics,
+        getConversationStore: () => runtime?.conversationStore,
+      }),
     ...options.operationRegistry,
   });
   const maintenanceState = createMaintenanceStateStore(paths);
@@ -276,6 +287,41 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       return maintenanceState.loadOrBootstrap(workspace, latestDueDate);
     },
     recordDreamSuccess: (targetDate) => maintenanceState.recordDreamSuccess(targetDate),
+    loadWeeklyReflectionWatermark: (latestDueWeek) => {
+      const workspace = configuration.resolveRuntime().settings.workspace;
+      return maintenanceState.loadOrBootstrapWeeklyReflection(workspace, latestDueWeek);
+    },
+    recordWeeklyReflectionSuccess: (targetKey) =>
+      maintenanceState.recordWeeklyReflectionSuccess(targetKey),
+    loadMonthlyReflectionWatermark: (latestDueMonth) => {
+      const workspace = configuration.resolveRuntime().settings.workspace;
+      return maintenanceState.loadOrBootstrapMonthlyReflection(workspace, latestDueMonth);
+    },
+    recordMonthlyReflectionSuccess: (targetKey) =>
+      maintenanceState.recordMonthlyReflectionSuccess(targetKey),
+    checkSegmentRollover: (currentTime) => {
+      if (mutable.runtimeState !== 'ready') return;
+      return runtime?.segmentSteward?.checkAndRolloverMain(currentTime);
+    },
+    hasPendingMemoryWork: (currentTime, memoryIdleMs) => {
+      const store = runtime?.conversationStore;
+      if (!store) return false;
+      const main = store.getMainConversation();
+      if (runtime?.conversationService?.getActiveTurn(main.id)) {
+        return false;
+      }
+      const cursorSeq = parseMemoryCursorSeq(store.getMeta(L2_MEMORY_CURSOR_META_KEY));
+      const pending = store.listMessagesForMemory({ afterSeq: cursorSeq });
+      if (pending.length === 0) return false;
+      const latestPendingAt = pending[pending.length - 1]!.createdAt;
+      const activeSegment = runtime?.conversationService?.getActiveSegment(main.id);
+      const lastActivityAt = Math.max(
+        latestPendingAt,
+        main.lastMessageAt ?? 0,
+        activeSegment?.lastTurnAt ?? 0,
+      );
+      return currentTime - lastActivityAt >= memoryIdleMs;
+    },
     isConfigurationReady: () => {
       try {
         return configuration.inspect().public.complete;
@@ -350,6 +396,10 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       }),
     getWorkspacePrompts: () =>
       inspectWorkspacePrompts(configuration.inspect().public.settings.workspace),
+    getWorkspaceMemory: () =>
+      inspectWorkspaceMemory(configuration.inspect().public.settings.workspace),
+    readWorkspaceMemoryFile: (relativePath) =>
+      readWorkspaceMemoryFile(configuration.inspect().public.settings.workspace, relativePath),
     connections,
     configuration: {
       get: () => controlConfiguration(configuration.inspect()),

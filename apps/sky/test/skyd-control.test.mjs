@@ -17,6 +17,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createConfiguration } from '../dist/configuration.js';
+import { openConversationStore } from '../dist/conversation/store.js';
 import { startSkyd } from './helpers/start-skyd.mjs';
 import { ControlError } from '../dist/skyd/control.js';
 import {
@@ -32,6 +33,10 @@ import {
 } from '../dist/skyd/control-uds.js';
 import { createJsonlLogger } from '../dist/skyd/logger.js';
 import { createMaintenanceOperationRunner } from '../dist/skyd/maintenance.js';
+import {
+  latestDueMonthlyReflectionKey,
+  latestDueWeeklyReflectionKey,
+} from '../dist/skyd/maintenance-ticker.js';
 import { createOperationRegistry } from '../dist/skyd/operations.js';
 import { PRODUCT_VERSION } from '../dist/product-version.js';
 import { createRuntimeController } from '../dist/runtime/controller.js';
@@ -63,14 +68,17 @@ async function writeValidSettings(homeDir) {
   );
 }
 
-async function writeMaintenanceState(homeDir, targetDate) {
+async function writeMaintenanceState(homeDir, targetDate, asOfIso) {
   const stateFile = path.join(homeDir, '.sky', 'maintenance-state.json');
   await mkdir(path.dirname(stateFile), { recursive: true });
+  const nowMs = asOfIso ? Date.parse(asOfIso) : Date.parse(`${targetDate}T12:00:00.000Z`);
   await writeFile(
     stateFile,
     JSON.stringify({
       schemaVersion: 1,
       dream: { lastSuccessfulTargetDate: targetDate },
+      weeklyReflection: { lastSuccessfulTargetKey: latestDueWeeklyReflectionKey(nowMs) },
+      monthlyReflection: { lastSuccessfulTargetKey: latestDueMonthlyReflectionKey(nowMs) },
     }),
     { mode: 0o600 },
   );
@@ -290,11 +298,18 @@ function createMaintenanceSessionFactory(options = {}) {
 }
 
 async function writeUnreadTranscript(paths) {
-  const transcriptDirectory = path.join(paths.transcriptsDir, 'chat-1');
-  await mkdir(transcriptDirectory, { recursive: true });
-  await writeFile(path.join(transcriptDirectory, 'session-1.md'), '### user\n\nhello\n\n', {
-    mode: 0o600,
-  });
+  const store = openConversationStore(paths);
+  try {
+    const main = store.ensureMainConversation();
+    store.appendMessage({
+      conversationId: main.id,
+      role: 'user',
+      content: 'hello from sqlite L1',
+      createdAt: Date.parse('2026-08-10T00:00:00.000Z'),
+    });
+  } finally {
+    store.close();
+  }
 }
 
 function rawControlRequest(socketFile, method, requestPath) {
@@ -700,22 +715,29 @@ test('maintenance operations are single-flight, observable, and included in daem
   });
 });
 
-test('maintenance ticker uses the next five-minute KST occurrence in standalone mode', async () => {
+test('maintenance ticker triggers L2 memory only when pending work is idle and checks segment rollover', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-09');
+    await writeMaintenanceState(homeDir, '2026-08-09', '2026-08-10T00:00:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-10T00:00:01.000Z');
     const starts = [];
+    let pending = false;
+    let rolloverChecks = 0;
     const daemon = await startSkyd({
       homeDir,
       runOperation: async (request) => {
         starts.push(request);
+        if (request.type === 'memory') pending = false;
         return { ok: true };
       },
       maintenanceTicker: {
         now: clock.now,
         setInterval: clock.setInterval,
         clearInterval: clock.clearInterval,
+        checkSegmentRollover: () => {
+          rolloverChecks += 1;
+        },
+        hasPendingMemoryWork: () => pending,
       },
     });
     try {
@@ -725,9 +747,12 @@ test('maintenance ticker uses the next five-minute KST occurrence in standalone 
       );
       assert.deepEqual(clock.delays(), [30_000]);
 
-      await clock.advanceBy(5 * 60 * 1_000 - 1);
+      await clock.advanceBy(5 * 60 * 1_000);
       assert.deepEqual(starts, []);
-      await clock.advanceBy(1);
+      assert.ok(rolloverChecks > 0);
+
+      pending = true;
+      await clock.advanceBy(30_000);
       assert.deepEqual(starts, [{ type: 'memory' }]);
     } finally {
       await daemon.close();
@@ -735,10 +760,11 @@ test('maintenance ticker uses the next five-minute KST occurrence in standalone 
   });
 });
 
-test('skyd schedules coalesced memory operations independently of Slack and stops the ticker on drain', { timeout: 5_000 }, async () => {
+test('skyd schedules idle-debounced memory operations independently of Slack and stops the ticker on drain', { timeout: 5_000 }, async () => {
   await withTempHome(async (homeDir) => {
     const clock = createFakeMaintenanceClock('2026-08-10T00:00:01.000Z');
     const runner = createControllableOperationRunner();
+    let pending = true;
     const daemon = await startSkyd({
       homeDir,
       runOperation: runner.run,
@@ -746,6 +772,7 @@ test('skyd schedules coalesced memory operations independently of Slack and stop
         now: clock.now,
         setInterval: clock.setInterval,
         clearInterval: clock.clearInterval,
+        hasPendingMemoryWork: () => pending,
       },
     });
     try {
@@ -759,7 +786,7 @@ test('skyd schedules coalesced memory operations independently of Slack and stop
       await clock.advanceBy(5 * 60 * 1_000);
       assert.deepEqual(runner.starts, []);
 
-      await writeMaintenanceState(homeDir, '2026-08-09');
+      await writeMaintenanceState(homeDir, '2026-08-09', '2026-08-10T00:05:01.000Z');
       await writeValidSettings(homeDir);
       const manual = await createOperation(daemon.paths.socketFile, { type: 'dream' });
       const [manualStart] = await runner.waitForStarts(1);
@@ -790,6 +817,7 @@ test('skyd schedules coalesced memory operations independently of Slack and stop
         'memory',
       ]);
 
+      pending = false;
       coalescedStarts[2].release();
       await waitForStatus(daemon.paths.socketFile, (status) => status.activeWorkCount === 0);
       const records = (await readFile(daemon.paths.logFile, 'utf8'))
@@ -826,9 +854,10 @@ test('skyd schedules coalesced memory operations independently of Slack and stop
 test('dream becomes due at 02:00 KST and retries an active-operation collision after cooldown', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-08');
+    await writeMaintenanceState(homeDir, '2026-08-08', '2026-08-09T16:59:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-09T16:59:01.000Z');
     const runner = createControllableOperationRunner();
+    let pendingMemory = true;
     const daemon = await startSkyd({
       homeDir,
       startRuntime: async () => ({ close: async () => {} }),
@@ -838,6 +867,7 @@ test('dream becomes due at 02:00 KST and retries an active-operation collision a
         setInterval: clock.setInterval,
         clearInterval: clock.clearInterval,
         dreamRetryCooldownMs: 60_000,
+        hasPendingMemoryWork: () => pendingMemory,
       },
     });
     try {
@@ -849,10 +879,11 @@ test('dream becomes due at 02:00 KST and retries an active-operation collision a
       assert.equal(runner.starts.length, 1);
       await clock.advanceBy(30_000);
       assert.equal(runner.starts.length, 1);
-      assert.deepEqual(JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')), {
-        schemaVersion: 1,
-        dream: { lastSuccessfulTargetDate: '2026-08-08' },
-      });
+      assert.equal(
+        JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')).dream
+          .lastSuccessfulTargetDate,
+        '2026-08-08',
+      );
 
       manualStart.release();
       for await (const event of watchOperation(daemon.paths.socketFile, manual.operationId)) {
@@ -860,6 +891,7 @@ test('dream becomes due at 02:00 KST and retries an active-operation collision a
       }
       await clock.advanceBy(59_000);
       assert.deepEqual(runner.starts[1].request, { type: 'memory' });
+      pendingMemory = false;
       runner.starts[1].release();
       await waitForStatus(daemon.paths.socketFile, (status) => status.activeWorkCount === 0);
       await clock.advanceBy(1_000);
@@ -869,10 +901,11 @@ test('dream becomes due at 02:00 KST and retries an active-operation collision a
       starts[2].release();
       await waitForStatus(daemon.paths.socketFile, (status) => status.activeWorkCount === 0);
       await clock.advanceBy(30_000);
-      assert.deepEqual(JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')), {
-        schemaVersion: 1,
-        dream: { lastSuccessfulTargetDate: '2026-08-09' },
-      });
+      assert.equal(
+        JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')).dream
+          .lastSuccessfulTargetDate,
+        '2026-08-09',
+      );
     } finally {
       for (const start of runner.starts) start.release();
       await daemon.close();
@@ -880,12 +913,13 @@ test('dream becomes due at 02:00 KST and retries an active-operation collision a
   });
 });
 
-test('skyd catches up successful dream dates before coalesced memory after sleep', async () => {
+test('skyd catches up successful dream dates before idle memory after sleep', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-07');
+    await writeMaintenanceState(homeDir, '2026-08-07', '2026-08-10T18:00:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-10T18:00:01.000Z');
     const runner = createControllableOperationRunner();
+    let pendingMemory = true;
     const daemon = await startSkyd({
       homeDir,
       startRuntime: async () => ({ close: async () => {} }),
@@ -894,6 +928,7 @@ test('skyd catches up successful dream dates before coalesced memory after sleep
         now: clock.now,
         setInterval: clock.setInterval,
         clearInterval: clock.clearInterval,
+        hasPendingMemoryWork: () => pendingMemory,
       },
     });
     try {
@@ -911,16 +946,18 @@ test('skyd catches up successful dream dates before coalesced memory after sleep
       }
 
       const starts = await runner.waitForStarts(4);
+      pendingMemory = false;
       assert.deepEqual(starts.map(({ request }) => request), [
         { type: 'dream', date: '2026-08-08' },
         { type: 'dream', date: '2026-08-09' },
         { type: 'dream', date: '2026-08-10' },
         { type: 'memory' },
       ]);
-      assert.deepEqual(JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')), {
-        schemaVersion: 1,
-        dream: { lastSuccessfulTargetDate: '2026-08-10' },
-      });
+      assert.equal(
+        JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')).dream
+          .lastSuccessfulTargetDate,
+        '2026-08-10',
+      );
     } finally {
       for (const start of runner.starts) start.release();
       await daemon.close();
@@ -931,7 +968,7 @@ test('skyd catches up successful dream dates before coalesced memory after sleep
 test('failed scheduled dreams keep their watermark across cooldown and daemon restart', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-07');
+    await writeMaintenanceState(homeDir, '2026-08-07', '2026-08-09T18:00:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-09T18:00:01.000Z');
     const starts = [];
     const daemon = await startSkyd({
@@ -957,10 +994,11 @@ test('failed scheduled dreams keep their watermark across cooldown and daemon re
 
       await clock.advanceBy(1);
       assert.equal(starts.filter(({ type }) => type === 'dream').length, 2);
-      assert.deepEqual(JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')), {
-        schemaVersion: 1,
-        dream: { lastSuccessfulTargetDate: '2026-08-07' },
-      });
+      assert.equal(
+        JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')).dream
+          .lastSuccessfulTargetDate,
+        '2026-08-07',
+      );
     } finally {
       await daemon.close();
     }
@@ -985,10 +1023,11 @@ test('failed scheduled dreams keep their watermark across cooldown and daemon re
       await restartedClock.advanceBy(30_000);
       await waitForStatus(restarted.paths.socketFile, (status) => status.activeWorkCount === 0);
       assert.deepEqual(restartedStarts[0], { type: 'dream', date: '2026-08-08' });
-      assert.deepEqual(JSON.parse(await readFile(restarted.paths.maintenanceStateFile, 'utf8')), {
-        schemaVersion: 1,
-        dream: { lastSuccessfulTargetDate: '2026-08-08' },
-      });
+      assert.equal(
+        JSON.parse(await readFile(restarted.paths.maintenanceStateFile, 'utf8')).dream
+          .lastSuccessfulTargetDate,
+        '2026-08-08',
+      );
     } finally {
       await restarted.close();
     }
@@ -998,7 +1037,7 @@ test('failed scheduled dreams keep their watermark across cooldown and daemon re
 test('a scheduled dream that succeeds during drain persists its watermark before shutdown', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-07');
+    await writeMaintenanceState(homeDir, '2026-08-07', '2026-08-09T18:00:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-09T18:00:01.000Z');
     const runner = createControllableOperationRunner();
     const daemon = await startSkyd({
@@ -1021,10 +1060,11 @@ test('a scheduled dream that succeeds during drain persists its watermark before
       dream.release();
       await closing;
 
-      assert.deepEqual(JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')), {
-        schemaVersion: 1,
-        dream: { lastSuccessfulTargetDate: '2026-08-08' },
-      });
+      assert.equal(
+        JSON.parse(await readFile(daemon.paths.maintenanceStateFile, 'utf8')).dream
+          .lastSuccessfulTargetDate,
+        '2026-08-08',
+      );
     } finally {
       for (const start of runner.starts) start.release();
       await daemon.close();
@@ -1035,7 +1075,7 @@ test('a scheduled dream that succeeds during drain persists its watermark before
 test('drain timeout abandons a scheduled dream that ignores abort', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-07');
+    await writeMaintenanceState(homeDir, '2026-08-07', '2026-08-09T18:00:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-09T18:00:01.000Z');
     const runner = createControllableOperationRunner();
     const daemon = await startSkyd({
@@ -1076,20 +1116,23 @@ test('drain timeout abandons a scheduled dream that ignores abort', async () => 
 test('unsafe dream state does not stop due memory maintenance', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-08');
+    await writeMaintenanceState(homeDir, '2026-08-08', '2026-08-09T16:55:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-09T16:55:01.000Z');
     const starts = [];
+    let pendingMemory = true;
     const daemon = await startSkyd({
       homeDir,
       startRuntime: async () => ({ close: async () => {} }),
       runOperation: async (request) => {
         starts.push(request);
+        if (request.type === 'memory') pendingMemory = false;
         return { ok: true };
       },
       maintenanceTicker: {
         now: clock.now,
         setInterval: clock.setInterval,
         clearInterval: clock.clearInterval,
+        hasPendingMemoryWork: () => pendingMemory,
       },
     });
     try {
@@ -1112,7 +1155,7 @@ test('unsafe dream state does not stop due memory maintenance', async () => {
 test('maintenance ticker rejects a due operation once daemon drain begins', async () => {
   await withTempHome(async (homeDir) => {
     await writeValidSettings(homeDir);
-    await writeMaintenanceState(homeDir, '2026-08-09');
+    await writeMaintenanceState(homeDir, '2026-08-09', '2026-08-10T00:00:01.000Z');
     const clock = createFakeMaintenanceClock('2026-08-10T00:00:01.000Z');
     const starts = [];
     const daemon = await startSkyd({
@@ -1126,6 +1169,7 @@ test('maintenance ticker rejects a due operation once daemon drain begins', asyn
         now: clock.now,
         setInterval: clock.setInterval,
         clearInterval: clock.clearInterval,
+        hasPendingMemoryWork: () => true,
       },
     });
     try {

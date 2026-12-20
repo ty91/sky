@@ -15,23 +15,24 @@ import {
   parseTranscriptFile,
   renderEntriesForPrompt,
 } from '../dist/agents/dream/transcripts.js';
-import { runDreamAgent } from '../dist/agents/dream/agent.js';
+import {
+  DEFAULT_DREAM_MODEL,
+  chunkMessagesForDigest,
+  dreamDailyFilePath,
+  normalizeDreamStep,
+  runDreamAgent,
+} from '../dist/agents/dream/agent.js';
+import { createInMemoryConversationStore } from '../dist/conversation/store.js';
 
 test('dateKeyKst returns the KST calendar date for a given instant', () => {
-  // 2026-04-20T01:00:00Z === 2026-04-20 10:00 KST
   assert.equal(dateKeyKst(new Date('2026-04-20T01:00:00Z')), '2026-04-20');
-  // 2026-04-19T15:00:00Z === 2026-04-20 00:00 KST exactly
   assert.equal(dateKeyKst(new Date('2026-04-19T15:00:00Z')), '2026-04-20');
-  // 2026-04-19T14:59:59Z === 2026-04-19 23:59:59 KST
   assert.equal(dateKeyKst(new Date('2026-04-19T14:59:59Z')), '2026-04-19');
 });
 
 test('getYesterdayKey returns the prior KST date', () => {
-  // now = 2026-04-20 02:00 KST → yesterday = 2026-04-19
   assert.equal(getYesterdayKey(new Date('2026-04-19T17:00:00Z')), '2026-04-19');
-  // now = 2026-04-20 00:05 KST → yesterday = 2026-04-19
   assert.equal(getYesterdayKey(new Date('2026-04-19T15:05:00Z')), '2026-04-19');
-  // now = 2026-04-20 23:59 KST → yesterday = 2026-04-19
   assert.equal(getYesterdayKey(new Date('2026-04-20T14:59:00Z')), '2026-04-19');
 });
 
@@ -48,11 +49,8 @@ test('kstDayRangeUtc rejects invalid date keys', () => {
 });
 
 test('koreanDayOfWeek returns 일/월/... label matching KST weekday', () => {
-  // 2026-04-20 is Monday
   assert.equal(koreanDayOfWeek('2026-04-20'), '월');
-  // 2026-04-19 is Sunday
   assert.equal(koreanDayOfWeek('2026-04-19'), '일');
-  // 2026-04-25 is Saturday
   assert.equal(koreanDayOfWeek('2026-04-25'), '토');
 });
 
@@ -88,7 +86,6 @@ test('extractEntriesInRange filters by [startUtc, endUtc) and sorts', () => {
         '### user (2026-04-19T15:00:00.000Z)\n\nend boundary (excluded)\n\n',
       'utf8',
     );
-    // Second chat with an entry inside the window.
     const chatDir2 = path.join(tmp, 'chat2');
     fs.mkdirSync(chatDir2, { recursive: true });
     fs.writeFileSync(
@@ -100,9 +97,7 @@ test('extractEntriesInRange filters by [startUtc, endUtc) and sorts', () => {
     const { startUtc, endUtc } = kstDayRangeUtc('2026-04-19');
     const entries = extractEntriesInRange(startUtc, endUtc, tmp);
 
-    // Expected: 3 entries (start boundary, early morning, mid day) — end boundary excluded.
     assert.equal(entries.length, 3);
-    // Sorted chronologically.
     assert.deepEqual(
       entries.map((e) => e.text),
       ['start boundary (included)', 'early morning', 'mid day'],
@@ -124,33 +119,90 @@ test('renderEntriesForPrompt includes HH:MM KST, role, chat/session markers', ()
     },
   ];
   const rendered = renderEntriesForPrompt(entries);
-  // 07:30 UTC = 16:30 KST
   assert.match(rendered, /### user \[16:30 KST\] \(chat=chat1, session=sess1\)/);
   assert.match(rendered, /\nhi\n/);
 });
 
-test('runDreamAgent uses yesterday by default and calls both steps', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-run-'));
-  try {
-    // Put one entry inside yesterday's KST window so we are NOT on the quiet-day path.
-    const yesterdayKey = getYesterdayKey();
-    const { startUtc } = kstDayRangeUtc(yesterdayKey);
-    const oneHourIn = new Date(startUtc.getTime() + 60 * 60 * 1000);
+test('chunkMessagesForDigest groups by conversation and splits oversized groups within maxChars', () => {
+  const baseTime = Date.parse('2026-04-19T01:00:00.000Z');
+  const makeMsg = (seq, conversationId, conversationKind, content, conversationTitle) => ({
+    seq,
+    id: `m-${seq}`,
+    conversationId,
+    conversationKind,
+    ...(conversationTitle ? { conversationTitle } : {}),
+    role: seq % 2 === 1 ? 'user' : 'assistant',
+    status: 'completed',
+    content,
+    createdAt: baseTime + seq * 60_000,
+    updatedAt: baseTime + seq * 60_000,
+  });
 
-    const chatDir = path.join(tmp, 'chat-1');
-    fs.mkdirSync(chatDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(chatDir, 'sess-1.md'),
-      `### user (${oneHourIn.toISOString()})\n\nhey\n\n`,
-      'utf8',
-    );
+  const messages = [
+    makeMsg(1, 'main', 'main', 'A'.repeat(300)),
+    makeMsg(2, 'main', 'main', 'B'.repeat(300)),
+    makeMsg(3, 'side-1', 'side', 'Side chat message', '리서치'),
+    makeMsg(4, 'main', 'main', 'C'.repeat(300)),
+  ];
+
+  const chunks = chunkMessagesForDigest(messages, 500);
+  assert.equal(chunks.length, 4);
+  for (const chunk of chunks) {
+    assert.ok(chunk.charCount <= 500, `chunk ${chunk.index} exceeded 500 chars: ${chunk.charCount}`);
+  }
+  assert.deepEqual(
+    chunks.map((c) => c.conversationId),
+    ['main', 'main', 'main', 'side-1'],
+  );
+  assert.equal(chunks[3].conversationTitle, '리서치');
+});
+
+test('runDreamAgent executes Map-Reduce-Tidy pipeline from SQLite messages', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-l3-'));
+  const store = createInMemoryConversationStore();
+
+  try {
+    const main = store.getMainConversation();
+    const excludedSide = store.create({ title: '제외 사이드', kind: 'side', memoryPolicy: 'exclude' });
+    const includedSide = store.create({ title: '포함 사이드', kind: 'side', memoryPolicy: 'include' });
+
+    const { startUtc } = kstDayRangeUtc('2026-04-19');
+    store.appendMessage({
+      conversationId: main.id,
+      role: 'user',
+      content: `첫 번째 긴 대화 ${'가'.repeat(300)}`,
+      createdAt: startUtc.getTime() + 60 * 60 * 1000,
+    });
+    store.appendMessage({
+      conversationId: main.id,
+      role: 'assistant',
+      content: `두 번째 긴 응답 ${'나'.repeat(300)}`,
+      createdAt: startUtc.getTime() + 61 * 60 * 1000,
+    });
+    store.appendMessage({
+      conversationId: excludedSide.id,
+      role: 'user',
+      content: '제외되어야 할 메시지',
+      createdAt: startUtc.getTime() + 62 * 60 * 1000,
+    });
+    store.appendMessage({
+      conversationId: includedSide.id,
+      role: 'user',
+      content: '포함 사이드 요약 대상',
+      createdAt: startUtc.getTime() + 63 * 60 * 1000,
+    });
+
+    const dailyDir = path.join(workspace, 'memory', 'episodes', 'daily');
+    fs.mkdirSync(dailyDir, { recursive: true });
+    const staleDaily = dreamDailyFilePath(workspace, '2026-04-19');
+    fs.writeFileSync(staleDaily, '# stale previous summary\n', 'utf8');
 
     const calls = { runTurn: [], close: [] };
     const conversationManager = {
       create: ({ id }) => id,
       runTurn: async (key, agent, text) => {
         calls.runTurn.push({ key, agent, text });
-        return { kind: 'ok', text: `ok:${key}`, handle: { sessionId: `pi-${key}` } };
+        return { kind: 'ok', text: `digest-or-summary:${key}`, messages: [], handle: { sessionId: key } };
       },
       close: async (key) => calls.close.push(key),
       closeAll: async () => {},
@@ -158,120 +210,164 @@ test('runDreamAgent uses yesterday by default and calls both steps', async () =>
 
     const result = await runDreamAgent({
       conversationManager,
-      workspace: '/tmp/workspace',
-      transcriptsDir: tmp,
+      workspace,
+      store,
+      targetDate: '2026-04-19',
+      maxChunkChars: 450,
     });
 
-    assert.equal(result.targetDate, yesterdayKey);
-    assert.equal(result.entryCount, 1);
+    assert.equal(result.targetDate, '2026-04-19');
+    assert.equal(result.entryCount, 3);
+    assert.equal(result.chunkCount, 3);
     assert.equal(result.quietDay, false);
-    assert.equal(result.summarize?.summary, 'ok:dream:summarize');
-    assert.equal(result.knowledge?.summary, 'ok:dream:knowledge');
+    assert.equal(result.dailyFile, staleDaily);
+    assert.equal(result.digest?.ran, true);
+    assert.equal(result.digest?.chunkCount, 3);
+    assert.equal(result.synthesize?.ran, true);
+    assert.equal(result.tidy?.ran, true);
+
+    assert.equal(fs.existsSync(staleDaily), false);
 
     assert.deepEqual(
-      calls.runTurn.map((call) => [call.key, call.agent.name]),
+      calls.runTurn.map((c) => [c.key, c.agent.name, c.agent.model, c.agent.tools.length]),
       [
-        ['dream:summarize', 'dream-summarize'],
-        ['dream:knowledge', 'dream-knowledge'],
+        ['dream:digest:1', 'dream-digest', DEFAULT_DREAM_MODEL, 0],
+        ['dream:digest:2', 'dream-digest', DEFAULT_DREAM_MODEL, 0],
+        ['dream:digest:3', 'dream-digest', DEFAULT_DREAM_MODEL, 0],
+        ['dream:synthesize', 'dream-synthesize', DEFAULT_DREAM_MODEL, 5],
+        ['dream:tidy', 'dream-tidy', DEFAULT_DREAM_MODEL, 5],
       ],
     );
-    assert.match(calls.runTurn[0].text, /# L3 Dream — Step 1: Daily Summarization/);
-    assert.match(calls.runTurn[1].text, /# L3 Dream — Step 2: Knowledge Update/);
-    assert.deepEqual(calls.close, ['dream:summarize', 'dream:knowledge']);
+    assert.ok(calls.runTurn[3].text.includes('digest-or-summary:dream:digest:1'));
+    assert.ok(calls.runTurn[3].text.includes('digest-or-summary:dream:digest:3'));
+    assert.equal(
+      calls.runTurn.some((c) => c.text.includes('제외되어야 할 메시지')),
+      false,
+    );
+    assert.ok(calls.runTurn[4].text.includes(path.join(workspace, 'MEMORY.md')));
+    assert.deepEqual(calls.close, [
+      'dream:digest:1',
+      'dream:digest:2',
+      'dream:digest:3',
+      'dream:synthesize',
+      'dream:tidy',
+    ]);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('runDreamAgent preflight-deletes existing daily file before Step 1', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-preflight-'));
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-workspace-'));
-  try {
-    // Put an existing daily file on disk in the workspace.
-    const dailyDir = path.join(workspace, 'memory', 'episodes', 'daily');
-    fs.mkdirSync(dailyDir, { recursive: true });
-    const targetFile = path.join(dailyDir, '2026-04-19.md');
-    fs.writeFileSync(targetFile, '# stale previous summary\n', 'utf8');
-    assert.ok(fs.existsSync(targetFile));
-
-    const conversationManager = {
-      create: ({ id }) => id,
-      runTurn: async () => ({ kind: 'ok', text: 'ok', handle: { sessionId: 'pi-dream' } }),
-      close: async () => {},
-      closeAll: async () => {},
-    };
-
-    await runDreamAgent({
-      conversationManager,
-      workspace,
-      targetDate: '2026-04-19',
-      transcriptsDir: tmp,
-      onlyStep: 'summarize', // only the step that performs the unlink
-    });
-
-    // Preflight should have removed the stale file before Step 1 ran.
-    assert.equal(fs.existsSync(targetFile), false);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    store.close();
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
 
-test('runDreamAgent marks quiet day when there are no entries', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-quiet-'));
+test('runDreamAgent writes deterministic quiet-day daily file with 0 LLM calls', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-quiet-'));
+  const store = createInMemoryConversationStore();
+
   try {
+    let turnCount = 0;
     const conversationManager = {
       create: ({ id }) => id,
-      runTurn: async () => ({ kind: 'ok', text: 'ok', handle: { sessionId: 'pi-dream' } }),
+      runTurn: async () => {
+        turnCount += 1;
+        return { kind: 'ok', text: 'unexpected', messages: [], handle: { sessionId: 'x' } };
+      },
       close: async () => {},
       closeAll: async () => {},
     };
 
     const result = await runDreamAgent({
       conversationManager,
-      workspace: '/tmp/workspace',
+      workspace,
+      store,
       targetDate: '2026-04-19',
-      transcriptsDir: tmp,
+      now: new Date('2026-04-20T02:00:00+09:00'),
     });
 
     assert.equal(result.entryCount, 0);
+    assert.equal(result.chunkCount, 0);
     assert.equal(result.quietDay, true);
-    // Both steps still run (quiet-day handling happens via the prompt,
-    // not by skipping the step call).
-    assert.ok(result.summarize?.ran);
-    assert.ok(result.knowledge?.ran);
+    assert.equal(result.digest?.ran, false);
+    assert.equal(result.synthesize?.ran, true);
+    assert.equal(result.tidy?.ran, false);
+    assert.equal(turnCount, 0);
+
+    const written = fs.readFileSync(result.dailyFile, 'utf8');
+    assert.ok(written.includes('# 2026-04-19 (일)'));
+    assert.ok(written.includes('조용한 하루'));
+    assert.ok(written.includes('## 📝 지식 업데이트 내역'));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    store.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
 
-test('runDreamAgent respects onlyStep', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-onlystep-'));
+test('runDreamAgent respects onlyStep and legacy step aliases (summarize -> digest, knowledge -> synthesize)', async () => {
+  assert.equal(normalizeDreamStep('summarize'), 'digest');
+  assert.equal(normalizeDreamStep('knowledge'), 'synthesize');
+  assert.equal(normalizeDreamStep('tidy'), 'tidy');
+
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-step-'));
+  const store = createInMemoryConversationStore();
+
   try {
-    const calls = { runTurn: [], close: [] };
+    const main = store.getMainConversation();
+    const { startUtc } = kstDayRangeUtc('2026-04-19');
+    store.appendMessage({
+      conversationId: main.id,
+      role: 'user',
+      content: '스텝 테스트 메시지',
+      createdAt: startUtc.getTime() + 1_000,
+    });
+
+    const runKeys = [];
     const conversationManager = {
       create: ({ id }) => id,
       runTurn: async (key) => {
-        calls.runTurn.push(key);
-        return { kind: 'ok', text: `ok:${key}`, handle: { sessionId: `pi-${key}` } };
+        runKeys.push(key);
+        return { kind: 'ok', text: `ok:${key}`, messages: [], handle: { sessionId: key } };
       },
-      close: async (key) => calls.close.push(key),
+      close: async () => {},
       closeAll: async () => {},
     };
 
-    const result = await runDreamAgent({
+    const digestOnly = await runDreamAgent({
       conversationManager,
-      workspace: '/tmp/workspace',
+      workspace,
+      store,
       targetDate: '2026-04-19',
-      transcriptsDir: tmp,
       onlyStep: 'summarize',
     });
+    assert.equal(digestOnly.digest?.ran, true);
+    assert.equal(digestOnly.synthesize, undefined);
+    assert.equal(digestOnly.tidy, undefined);
+    assert.deepEqual(runKeys, ['dream:digest:1']);
 
-    assert.ok(result.summarize?.ran);
-    assert.equal(result.knowledge, undefined);
-    assert.deepEqual(calls.runTurn, ['dream:summarize']);
-    assert.deepEqual(calls.close, ['dream:summarize']);
+    runKeys.length = 0;
+    const synthOnly = await runDreamAgent({
+      conversationManager,
+      workspace,
+      store,
+      targetDate: '2026-04-19',
+      onlyStep: 'knowledge',
+    });
+    assert.equal(synthOnly.digest, undefined);
+    assert.equal(synthOnly.synthesize?.ran, true);
+    assert.equal(synthOnly.tidy, undefined);
+    assert.deepEqual(runKeys, ['dream:synthesize']);
+
+    runKeys.length = 0;
+    const tidyOnly = await runDreamAgent({
+      conversationManager,
+      workspace,
+      store,
+      targetDate: '2026-04-19',
+      onlyStep: 'tidy',
+    });
+    assert.equal(tidyOnly.digest, undefined);
+    assert.equal(tidyOnly.synthesize, undefined);
+    assert.equal(tidyOnly.tidy?.ran, true);
+    assert.deepEqual(runKeys, ['dream:tidy']);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    store.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
   }
 });

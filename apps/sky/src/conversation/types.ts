@@ -212,6 +212,11 @@ export type ListMessagesForMemoryOptions = {
   limit?: number;
 };
 
+export type MemoryMessageRecord = ChatMessageRecord & {
+  conversationKind: ConversationKind;
+  conversationTitle?: string;
+};
+
 export type UpdateMessagePatch = {
   content?: string;
   status?: ChatMessageStatus;
@@ -284,6 +289,8 @@ export type ConversationSummary = PersistedSession & {
 
 export interface ConversationStore {
   getHostId(): string;
+  getMeta(key: string): string | undefined;
+  setMeta(key: string, value: string): void;
   ensureMainConversation(): ConversationRecord;
   getMainConversation(): ConversationRecord;
   create(options?: CreateConversationOptions): ConversationRecord;
@@ -310,7 +317,7 @@ export interface ConversationStore {
     before?: number,
     after?: number,
   ): ChatMessageRecord[];
-  listMessagesForMemory(options?: ListMessagesForMemoryOptions): ChatMessageRecord[];
+  listMessagesForMemory(options?: ListMessagesForMemoryOptions): MemoryMessageRecord[];
   searchMessages(options: MessageSearchOptions): MessageSearchResult[];
   latestSeq(): number;
   countMessages(conversationId: string): number;
