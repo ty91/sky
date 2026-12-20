@@ -348,6 +348,288 @@ public enum ConversationSource: String, Codable, Sendable, Equatable, Hashable {
     case scheduled
 }
 
+public enum ConversationKind: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case main
+    case side
+}
+
+public enum MemoryPolicy: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case include
+    case exclude
+}
+
+public enum ChatMessageOrigin: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case user
+    case assistant
+    case proactive
+    case promoted
+    case system
+}
+
+public struct ActiveSegmentSummary: Codable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let segmentIndex: Int
+    public let turnCount: Int
+    public let lastInputTokens: Int
+    public let lastCacheReadTokens: Int
+    public let lastCacheWriteTokens: Int
+    public let startedAt: Double
+    public let lastTurnAt: Double?
+
+    public var cacheHitRate: Double? {
+        lastInputTokens > 0 ? Double(lastCacheReadTokens) / Double(lastInputTokens) : nil
+    }
+
+    public init(
+        id: String,
+        segmentIndex: Int,
+        turnCount: Int,
+        lastInputTokens: Int,
+        lastCacheReadTokens: Int,
+        lastCacheWriteTokens: Int,
+        startedAt: Double,
+        lastTurnAt: Double? = nil
+    ) {
+        self.id = id
+        self.segmentIndex = segmentIndex
+        self.turnCount = turnCount
+        self.lastInputTokens = lastInputTokens
+        self.lastCacheReadTokens = lastCacheReadTokens
+        self.lastCacheWriteTokens = lastCacheWriteTokens
+        self.startedAt = startedAt
+        self.lastTurnAt = lastTurnAt
+    }
+}
+
+public enum ConversationSegmentStatus: String, Codable, Sendable, Equatable, Hashable {
+    case active
+    case rolledOver = "rolled_over"
+    case closed
+}
+
+public struct ConversationSegmentRecord: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let conversationId: String
+    public let segmentIndex: Int
+    public let backend: String
+    public let sessionId: String
+    public let resumeRef: String?
+    public let model: String
+    public let status: ConversationSegmentStatus
+    public let startSeq: Int
+    public let endSeq: Int?
+    public let turnCount: Int
+    public let lastInputTokens: Int
+    public let lastCacheReadTokens: Int
+    public let lastCacheWriteTokens: Int
+    public let handoffSummary: String?
+    public let lastTurnAt: Double?
+    public let createdAt: Double
+    public let closedAt: Double?
+
+    public init(
+        id: String,
+        conversationId: String,
+        segmentIndex: Int,
+        backend: String,
+        sessionId: String,
+        resumeRef: String? = nil,
+        model: String,
+        status: ConversationSegmentStatus,
+        startSeq: Int,
+        endSeq: Int? = nil,
+        turnCount: Int = 0,
+        lastInputTokens: Int = 0,
+        lastCacheReadTokens: Int = 0,
+        lastCacheWriteTokens: Int = 0,
+        handoffSummary: String? = nil,
+        lastTurnAt: Double? = nil,
+        createdAt: Double,
+        closedAt: Double? = nil
+    ) {
+        self.id = id
+        self.conversationId = conversationId
+        self.segmentIndex = segmentIndex
+        self.backend = backend
+        self.sessionId = sessionId
+        self.resumeRef = resumeRef
+        self.model = model
+        self.status = status
+        self.startSeq = startSeq
+        self.endSeq = endSeq
+        self.turnCount = turnCount
+        self.lastInputTokens = lastInputTokens
+        self.lastCacheReadTokens = lastCacheReadTokens
+        self.lastCacheWriteTokens = lastCacheWriteTokens
+        self.handoffSummary = handoffSummary
+        self.lastTurnAt = lastTurnAt
+        self.createdAt = createdAt
+        self.closedAt = closedAt
+    }
+}
+
+public enum MainPendingDeltaKind: String, Codable, Sendable, Equatable, Hashable {
+    case proactiveDelivered = "proactive_delivered"
+    case sideChatPromoted = "side_chat_promoted"
+    case taskCompleted = "task_completed"
+    case memoryUpdated = "memory_updated"
+}
+
+public struct MainPendingDeltaRecord: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let kind: MainPendingDeltaKind
+    public let sourceId: String?
+    public let summary: String
+    public let createdAt: Double
+    public let consumedSegmentId: String?
+    public let consumedAt: Double?
+
+    public init(
+        id: String,
+        kind: MainPendingDeltaKind,
+        sourceId: String? = nil,
+        summary: String,
+        createdAt: Double,
+        consumedSegmentId: String? = nil,
+        consumedAt: Double? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.sourceId = sourceId
+        self.summary = summary
+        self.createdAt = createdAt
+        self.consumedSegmentId = consumedSegmentId
+        self.consumedAt = consumedAt
+    }
+}
+
+public enum BackgroundTaskStatus: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case running
+    case completed
+    case failed
+    case cancelled
+}
+
+public struct BackgroundTaskSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let title: String
+    public let status: BackgroundTaskStatus
+    public let sourceConversationId: String
+    public let startedAt: Double
+    public let completedAt: Double?
+    public let summary: String?
+    public let error: String?
+    public let spillPath: String?
+
+    public init(
+        id: String,
+        title: String,
+        status: BackgroundTaskStatus,
+        sourceConversationId: String,
+        startedAt: Double,
+        completedAt: Double? = nil,
+        summary: String? = nil,
+        error: String? = nil,
+        spillPath: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.sourceConversationId = sourceConversationId
+        self.startedAt = startedAt
+        self.completedAt = completedAt
+        self.summary = summary
+        self.error = error
+        self.spillPath = spillPath
+    }
+}
+
+public enum MessageSearchScope: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case all
+    case main
+    case side
+}
+
+public enum MemoryDocumentStatus: String, Codable, Sendable, Equatable, Hashable {
+    case available
+    case missing
+    case unreadable
+    case tooLarge = "too_large"
+}
+
+public struct MemoryDocumentSnapshot: Codable, Sendable, Equatable, Hashable {
+    public let relativePath: String
+    public let status: MemoryDocumentStatus
+    public let sizeBytes: Int64?
+    public let modifiedAt: String?
+    public let content: String?
+
+    public init(
+        relativePath: String,
+        status: MemoryDocumentStatus,
+        sizeBytes: Int64? = nil,
+        modifiedAt: String? = nil,
+        content: String? = nil
+    ) {
+        self.relativePath = relativePath
+        self.status = status
+        self.sizeBytes = sizeBytes
+        self.modifiedAt = modifiedAt
+        self.content = content
+    }
+}
+
+public struct MemoryEpisodeSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { relativePath }
+    public let key: String
+    public let relativePath: String
+    public let title: String
+    public let date: String
+    public let preview: String
+    public let sizeBytes: Int64
+    public let modifiedAt: String
+
+    public init(
+        key: String,
+        relativePath: String,
+        title: String,
+        date: String,
+        preview: String,
+        sizeBytes: Int64,
+        modifiedAt: String
+    ) {
+        self.key = key
+        self.relativePath = relativePath
+        self.title = title
+        self.date = date
+        self.preview = preview
+        self.sizeBytes = sizeBytes
+        self.modifiedAt = modifiedAt
+    }
+}
+
+public struct WorkspaceMemoryOverview: Codable, Sendable, Equatable, Hashable {
+    public let coreMemory: MemoryDocumentSnapshot
+    public let workingState: MemoryDocumentSnapshot
+    public let dailyEpisodes: [MemoryEpisodeSummary]
+    public let weeklyEpisodes: [MemoryEpisodeSummary]
+    public let monthlyEpisodes: [MemoryEpisodeSummary]
+
+    public init(
+        coreMemory: MemoryDocumentSnapshot,
+        workingState: MemoryDocumentSnapshot,
+        dailyEpisodes: [MemoryEpisodeSummary] = [],
+        weeklyEpisodes: [MemoryEpisodeSummary] = [],
+        monthlyEpisodes: [MemoryEpisodeSummary] = []
+    ) {
+        self.coreMemory = coreMemory
+        self.workingState = workingState
+        self.dailyEpisodes = dailyEpisodes
+        self.weeklyEpisodes = weeklyEpisodes
+        self.monthlyEpisodes = monthlyEpisodes
+    }
+}
+
 public struct ConversationLink: Codable, Sendable, Equatable, Hashable {
     public let provider: String
     public let externalId: String
@@ -426,6 +708,10 @@ public struct ConversationSummary: Codable, Sendable, Equatable, Hashable, Ident
     public let id: String
     public var title: String?
     public let source: ConversationSource
+    public let kind: ConversationKind
+    public var memoryPolicy: MemoryPolicy
+    public let parentMessageId: String?
+    public var pinnedAt: Double?
     public var model: String?
     public var archivedAt: Int64?
     public var lastMessageAt: Int64?
@@ -439,11 +725,16 @@ public struct ConversationSummary: Codable, Sendable, Equatable, Hashable, Ident
     public var latestSeq: Int
     public var unreadCount: Int
     public var activeTurn: ActiveTurnSummary?
+    public var activeSegment: ActiveSegmentSummary?
 
     public init(
         id: String,
         title: String? = nil,
         source: ConversationSource = .app,
+        kind: ConversationKind = .side,
+        memoryPolicy: MemoryPolicy = .exclude,
+        parentMessageId: String? = nil,
+        pinnedAt: Double? = nil,
         model: String? = nil,
         archivedAt: Int64? = nil,
         lastMessageAt: Int64? = nil,
@@ -456,11 +747,16 @@ public struct ConversationSummary: Codable, Sendable, Equatable, Hashable, Ident
         messageCount: Int = 0,
         latestSeq: Int = 0,
         unreadCount: Int = 0,
-        activeTurn: ActiveTurnSummary? = nil
+        activeTurn: ActiveTurnSummary? = nil,
+        activeSegment: ActiveSegmentSummary? = nil
     ) {
         self.id = id
         self.title = title
         self.source = source
+        self.kind = kind
+        self.memoryPolicy = memoryPolicy
+        self.parentMessageId = parentMessageId
+        self.pinnedAt = pinnedAt
         self.model = model
         self.archivedAt = archivedAt
         self.lastMessageAt = lastMessageAt
@@ -474,6 +770,56 @@ public struct ConversationSummary: Codable, Sendable, Equatable, Hashable, Ident
         self.latestSeq = latestSeq
         self.unreadCount = unreadCount
         self.activeTurn = activeTurn
+        self.activeSegment = activeSegment
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case source
+        case kind
+        case memoryPolicy
+        case parentMessageId
+        case pinnedAt
+        case model
+        case archivedAt
+        case lastMessageAt
+        case lastReadSeq
+        case links
+        case createdAt
+        case updatedAt
+        case lastMessagePreview
+        case lastMessageRole
+        case messageCount
+        case latestSeq
+        case unreadCount
+        case activeTurn
+        case activeSegment
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title)
+        self.source = try container.decodeIfPresent(ConversationSource.self, forKey: .source) ?? .app
+        self.kind = try container.decodeIfPresent(ConversationKind.self, forKey: .kind) ?? .side
+        self.memoryPolicy = try container.decodeIfPresent(MemoryPolicy.self, forKey: .memoryPolicy) ?? .exclude
+        self.parentMessageId = try container.decodeIfPresent(String.self, forKey: .parentMessageId)
+        self.pinnedAt = try container.decodeIfPresent(Double.self, forKey: .pinnedAt)
+        self.model = try container.decodeIfPresent(String.self, forKey: .model)
+        self.archivedAt = try container.decodeIfPresent(Int64.self, forKey: .archivedAt)
+        self.lastMessageAt = try container.decodeIfPresent(Int64.self, forKey: .lastMessageAt)
+        self.lastReadSeq = try container.decodeIfPresent(Int.self, forKey: .lastReadSeq) ?? 0
+        self.links = try container.decodeIfPresent([ConversationLink].self, forKey: .links) ?? []
+        self.createdAt = try container.decode(Int64.self, forKey: .createdAt)
+        self.updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
+        self.lastMessagePreview = try container.decodeIfPresent(String.self, forKey: .lastMessagePreview)
+        self.lastMessageRole = try container.decodeIfPresent(ChatMessageRole.self, forKey: .lastMessageRole)
+        self.messageCount = try container.decodeIfPresent(Int.self, forKey: .messageCount) ?? 0
+        self.latestSeq = try container.decodeIfPresent(Int.self, forKey: .latestSeq) ?? 0
+        self.unreadCount = try container.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
+        self.activeTurn = try container.decodeIfPresent(ActiveTurnSummary.self, forKey: .activeTurn)
+        self.activeSegment = try container.decodeIfPresent(ActiveSegmentSummary.self, forKey: .activeSegment)
     }
 }
 
@@ -515,6 +861,7 @@ public struct ChatMessage: Codable, Sendable, Equatable, Hashable, Identifiable 
     public let turnId: String?
     public let commandId: String?
     public let role: ChatMessageRole
+    public let origin: ChatMessageOrigin?
     public var status: ChatMessageStatus
     public var content: String
     public let externalId: String?
@@ -529,6 +876,7 @@ public struct ChatMessage: Codable, Sendable, Equatable, Hashable, Identifiable 
         turnId: String? = nil,
         commandId: String? = nil,
         role: ChatMessageRole,
+        origin: ChatMessageOrigin? = nil,
         status: ChatMessageStatus,
         content: String,
         externalId: String? = nil,
@@ -542,6 +890,7 @@ public struct ChatMessage: Codable, Sendable, Equatable, Hashable, Identifiable 
         self.turnId = turnId
         self.commandId = commandId
         self.role = role
+        self.origin = origin
         self.status = status
         self.content = content
         self.externalId = externalId
@@ -557,6 +906,7 @@ public struct ChatMessage: Codable, Sendable, Equatable, Hashable, Identifiable 
         case turnId
         case commandId
         case role
+        case origin
         case status
         case content
         case externalId
@@ -573,12 +923,36 @@ public struct ChatMessage: Codable, Sendable, Equatable, Hashable, Identifiable 
         self.turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
         self.commandId = try container.decodeIfPresent(String.self, forKey: .commandId)
         self.role = try container.decode(ChatMessageRole.self, forKey: .role)
+        self.origin = try container.decodeIfPresent(ChatMessageOrigin.self, forKey: .origin)
         self.status = try container.decode(ChatMessageStatus.self, forKey: .status)
         self.content = try container.decode(String.self, forKey: .content)
         self.externalId = try container.decodeIfPresent(String.self, forKey: .externalId)
         self.createdAt = try container.decode(Int64.self, forKey: .createdAt)
         self.updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         self.attachments = try container.decodeIfPresent([ConversationAttachment].self, forKey: .attachments) ?? []
+    }
+}
+
+public struct MessageSearchResult: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { message.id }
+    public let message: ChatMessage
+    public let conversationId: String
+    public let conversationKind: ConversationKind
+    public let conversationTitle: String?
+    public let snippet: String
+
+    public init(
+        message: ChatMessage,
+        conversationId: String,
+        conversationKind: ConversationKind,
+        conversationTitle: String? = nil,
+        snippet: String
+    ) {
+        self.message = message
+        self.conversationId = conversationId
+        self.conversationKind = conversationKind
+        self.conversationTitle = conversationTitle
+        self.snippet = snippet
     }
 }
 
@@ -1077,6 +1451,52 @@ public struct RestartDaemonResponse: Codable, Sendable, Equatable {
     public let instanceId: String
 }
 
+public struct PromoteSideChatResult: Codable, Sendable, Equatable {
+    public let mainMessage: ChatMessage
+    public let delta: MainPendingDeltaRecord?
+
+    public init(mainMessage: ChatMessage, delta: MainPendingDeltaRecord? = nil) {
+        self.mainMessage = mainMessage
+        self.delta = delta
+    }
+}
+
+public struct RolloverMainSegmentResult: Codable, Sendable, Equatable {
+    public let rolledOver: Bool
+    public let closedSegment: ConversationSegmentRecord?
+
+    public init(rolledOver: Bool, closedSegment: ConversationSegmentRecord? = nil) {
+        self.rolledOver = rolledOver
+        self.closedSegment = closedSegment
+    }
+}
+
+public struct SearchMessagesResult: Codable, Sendable, Equatable {
+    public let results: [MessageSearchResult]
+
+    public init(results: [MessageSearchResult]) {
+        self.results = results
+    }
+}
+
+public struct BackgroundTaskListResult: Codable, Sendable, Equatable {
+    public let tasks: [BackgroundTaskSummary]
+
+    public init(tasks: [BackgroundTaskSummary]) {
+        self.tasks = tasks
+    }
+}
+
+public struct CancelBackgroundTaskResult: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let cancelled: Bool
+
+    public init(taskId: String, cancelled: Bool) {
+        self.taskId = taskId
+        self.cancelled = cancelled
+    }
+}
+
 public enum LogLevel: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case debug
     case info
@@ -1149,6 +1569,7 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
     case turnInterrupted(conversationId: String, turnId: String, messageId: String)
     case turnFailed(conversationId: String, turnId: String, messageId: String, error: String)
     case schedulerUpdated
+    case taskUpdated(BackgroundTaskSummary)
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -1165,6 +1586,7 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
         case status
         case summary
         case error
+        case task
     }
 
     public init(from decoder: Decoder) throws {
@@ -1251,6 +1673,9 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
             )
         case "scheduler_updated":
             self = .schedulerUpdated
+        case "task_updated":
+            let task = try container.decode(BackgroundTaskSummary.self, forKey: .task)
+            self = .taskUpdated(task)
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .type,
@@ -1318,6 +1743,9 @@ public enum SkyHostEvent: Codable, Sendable, Equatable {
             try container.encode(error, forKey: .error)
         case .schedulerUpdated:
             try container.encode("scheduler_updated", forKey: .type)
+        case .taskUpdated(let task):
+            try container.encode("task_updated", forKey: .type)
+            try container.encode(task, forKey: .task)
         }
     }
 }
@@ -1336,7 +1764,10 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
         latestSeq: Int,
         conversations: [ConversationSummary],
         status: DaemonStatus,
-        scheduledJobs: [ScheduledJobSummary]
+        scheduledJobs: [ScheduledJobSummary],
+        mainConversation: ConversationSummary? = nil,
+        sideChats: [ConversationSummary]? = nil,
+        activeTasks: [BackgroundTaskSummary]? = nil
     )
     case shellEvent(event: SkyHostEvent)
     case threadSnapshot(
@@ -1365,6 +1796,9 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
         case id
         case serverTime
         case conversations
+        case mainConversation
+        case sideChats
+        case activeTasks
         case status
         case scheduledJobs
         case event
@@ -1407,7 +1841,10 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
                 latestSeq: try container.decode(Int.self, forKey: .latestSeq),
                 conversations: try container.decode([ConversationSummary].self, forKey: .conversations),
                 status: try container.decode(DaemonStatus.self, forKey: .status),
-                scheduledJobs: try container.decodeIfPresent([ScheduledJobSummary].self, forKey: .scheduledJobs) ?? []
+                scheduledJobs: try container.decodeIfPresent([ScheduledJobSummary].self, forKey: .scheduledJobs) ?? [],
+                mainConversation: try container.decodeIfPresent(ConversationSummary.self, forKey: .mainConversation),
+                sideChats: try container.decodeIfPresent([ConversationSummary].self, forKey: .sideChats),
+                activeTasks: try container.decodeIfPresent([BackgroundTaskSummary].self, forKey: .activeTasks)
             )
         case "shell_event":
             self = .shellEvent(
@@ -1473,12 +1910,15 @@ public enum SkyServerFrame: Codable, Sendable, Equatable {
             try container.encode("pong", forKey: .type)
             try container.encodeIfPresent(id, forKey: .id)
             try container.encode(serverTime, forKey: .serverTime)
-        case .shellSnapshot(let latestSeq, let conversations, let status, let scheduledJobs):
+        case .shellSnapshot(let latestSeq, let conversations, let status, let scheduledJobs, let mainConversation, let sideChats, let activeTasks):
             try container.encode("shell_snapshot", forKey: .type)
             try container.encode(latestSeq, forKey: .latestSeq)
             try container.encode(conversations, forKey: .conversations)
             try container.encode(status, forKey: .status)
             try container.encode(scheduledJobs, forKey: .scheduledJobs)
+            try container.encodeIfPresent(mainConversation, forKey: .mainConversation)
+            try container.encodeIfPresent(sideChats, forKey: .sideChats)
+            try container.encodeIfPresent(activeTasks, forKey: .activeTasks)
         case .shellEvent(let event):
             try container.encode("shell_event", forKey: .type)
             try container.encode(event, forKey: .event)

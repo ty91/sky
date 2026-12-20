@@ -13,11 +13,18 @@ public enum SkyConnectionState: Equatable, Sendable {
 public final class SkyAppStore: ObservableObject {
     @Published public private(set) var connectionState: SkyConnectionState = .disconnected
     @Published public private(set) var conversations: [ConversationSummary] = []
+    @Published public private(set) var mainConversationId: String?
     @Published public var selectedConversationId: String?
     @Published public var searchQuery: String = ""
     @Published public var showArchived: Bool = false
     @Published public private(set) var daemonStatus: DaemonStatus?
     @Published public private(set) var scheduledJobs: [ScheduledJobSummary] = []
+    @Published public private(set) var activeTasks: [BackgroundTaskSummary] = []
+    @Published public private(set) var memoryOverview: WorkspaceMemoryOverview?
+    @Published public private(set) var openedMemoryDocument: MemoryDocumentSnapshot?
+    @Published public private(set) var messageSearchResults: [MessageSearchResult] = []
+    @Published public private(set) var isSearchingMessages: Bool = false
+    @Published public private(set) var lastSettledSideChat: ConversationSummary?
 
     @Published public private(set) var messagesByConversation: [String: [ChatMessage]] = [:]
     @Published public private(set) var hasMoreByConversation: [String: Bool] = [:]
@@ -56,6 +63,8 @@ public final class SkyAppStore: ObservableObject {
     private var logsSubscribed: Bool = false
     private var lastLogCursor: String?
     private var pendingAfterSeqSubscriptions: Set<String> = []
+    private var subscribedThreadIds: Set<String> = []
+    private var searchRequestGeneration: UInt64 = 0
 
     public init(
         client: any SkyHostClientProtocol = SkyHostClient(),
@@ -79,6 +88,51 @@ public final class SkyAppStore: ObservableObject {
     public var selectedConversation: ConversationSummary? {
         guard let selectedConversationId else { return nil }
         return conversations.first(where: { $0.id == selectedConversationId })
+    }
+
+    public var mainConversation: ConversationSummary? {
+        if let mainConversationId,
+           let found = conversations.first(where: { $0.id == mainConversationId }) {
+            return found
+        }
+        return conversations.first(where: { $0.kind == .main })
+    }
+
+    public var sideChats: [ConversationSummary] {
+        sortConversations(conversations.filter { $0.kind == .side })
+    }
+
+    public var activeSideChats: [ConversationSummary] {
+        sideChats.filter { $0.archivedAt == nil }
+    }
+
+    public var archivedSideChats: [ConversationSummary] {
+        sideChats.filter { $0.archivedAt != nil }
+    }
+
+    public var filteredSideChats: [ConversationSummary] {
+        let base = showArchived ? sideChats : activeSideChats
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return base
+        }
+        return base.filter { item in
+            if let title = item.title, title.localizedCaseInsensitiveContains(query) {
+                return true
+            }
+            if let preview = item.lastMessagePreview, preview.localizedCaseInsensitiveContains(query) {
+                return true
+            }
+            return item.id.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    public var runningSideChats: [ConversationSummary] {
+        activeSideChats.filter { activeTurns[$0.id] != nil || $0.activeTurn != nil }
+    }
+
+    public var runningBackgroundTasks: [BackgroundTaskSummary] {
+        activeTasks.filter { $0.status == .running }
     }
 
     public var filteredConversations: [ConversationSummary] {
@@ -140,6 +194,7 @@ public final class SkyAppStore: ObservableObject {
 
     public func resetWorkspaceState() {
         conversations = []
+        mainConversationId = nil
         selectedConversationId = nil
         messagesByConversation = [:]
         hasMoreByConversation = [:]
@@ -149,12 +204,21 @@ public final class SkyAppStore: ObservableObject {
         streamingTextByConversation = [:]
         daemonStatus = nil
         scheduledJobs = []
+        activeTasks = []
+        memoryOverview = nil
+        openedMemoryDocument = nil
+        messageSearchResults = []
+        isSearchingMessages = false
+        lastSettledSideChat = nil
         configuration = nil
         prompts = nil
         diagnostics = nil
         devices = []
         logs = []
         latestPairingGrant = nil
+        subscribedThreadIds = []
+        pendingAfterSeqSubscriptions = []
+        searchRequestGeneration &+= 1
     }
 
     public func connect(endpoint: String, token: String, expectedHostId: String? = nil) async {
@@ -230,6 +294,8 @@ public final class SkyAppStore: ObservableObject {
         currentBaseURL = nil
         currentExpectedHostId = nil
         logsSubscribed = false
+        subscribedThreadIds = []
+        pendingAfterSeqSubscriptions = []
         connectionState = .disconnected
     }
 
@@ -252,9 +318,16 @@ public final class SkyAppStore: ObservableObject {
             let alive = await session.ping(timeout: .seconds(3))
             if alive {
                 try? await session.send(.subscribeShell(includeArchived: showArchived))
+                var threadIds = subscribedThreadIds
+                if let mainConversationId {
+                    threadIds.insert(mainConversationId)
+                }
                 if let selectedId = selectedConversationId {
-                    let latestSeq = messagesByConversation[selectedId]?.last?.seq
-                    await sendSubscribeThread(conversationId: selectedId, afterSeq: latestSeq)
+                    threadIds.insert(selectedId)
+                }
+                for threadId in threadIds.sorted() {
+                    let latestSeq = messagesByConversation[threadId]?.last?.seq
+                    await sendSubscribeThread(conversationId: threadId, afterSeq: latestSeq)
                 }
                 return
             }
@@ -262,19 +335,36 @@ public final class SkyAppStore: ObservableObject {
         await triggerImmediateReconnect()
     }
 
+    public func subscribeThread(conversationId: String) async {
+        subscribedThreadIds.insert(conversationId)
+        let latestSeq = messagesByConversation[conversationId]?.last?.seq
+        await sendSubscribeThread(conversationId: conversationId, afterSeq: latestSeq)
+        if let summary = conversations.first(where: { $0.id == conversationId }),
+           summary.latestSeq > summary.lastReadSeq {
+            await markRead(conversationId: conversationId, seq: summary.latestSeq)
+        }
+    }
+
+    public func unsubscribeSideChat(conversationId: String) async {
+        guard conversationId != mainConversationId else { return }
+        if let summary = conversations.first(where: { $0.id == conversationId }),
+           summary.kind == .main {
+            return
+        }
+        subscribedThreadIds.remove(conversationId)
+        if let session = wsSession {
+            try? await session.send(.unsubscribeThread(conversationId: conversationId))
+        }
+    }
+
     public func selectConversation(_ id: String?) async {
         let previousId = selectedConversationId
         selectedConversationId = id
-        if let previousId, previousId != id, let session = wsSession {
-            try? await session.send(.unsubscribeThread(conversationId: previousId))
+        if let previousId, previousId != id {
+            await unsubscribeSideChat(conversationId: previousId)
         }
         guard let id else { return }
-        let latestSeq = messagesByConversation[id]?.last?.seq
-        await sendSubscribeThread(conversationId: id, afterSeq: latestSeq)
-        if let summary = conversations.first(where: { $0.id == id }),
-           summary.latestSeq > summary.lastReadSeq {
-            await markRead(conversationId: id, seq: summary.latestSeq)
-        }
+        await subscribeThread(conversationId: id)
     }
 
     public func setShowArchived(_ show: Bool) async {
@@ -297,6 +387,35 @@ public final class SkyAppStore: ObservableObject {
         }
         upsertConversation(created)
         await selectConversation(created.id)
+        return created
+    }
+
+    public func createSideChat(
+        title: String? = nil,
+        model: String? = nil,
+        parentMessageId: String? = nil,
+        memoryPolicy: MemoryPolicy = .exclude,
+        pinned: Bool = false
+    ) async -> ConversationSummary? {
+        var payload: [String: JSONValue] = [
+            "memoryPolicy": .string(memoryPolicy.rawValue),
+            "pinned": .bool(pinned),
+        ]
+        if let title, !title.isEmpty {
+            payload["title"] = .string(title)
+        }
+        if let model, !model.isEmpty {
+            payload["model"] = .string(model)
+        }
+        if let parentMessageId, !parentMessageId.isEmpty {
+            payload["parentMessageId"] = .string(parentMessageId)
+        }
+        guard let created: ConversationSummary = await executeCommand("create_side_chat", payload: payload) else {
+            return nil
+        }
+        upsertConversation(created)
+        await subscribeThread(conversationId: created.id)
+        persistCacheAsync()
         return created
     }
 
@@ -500,6 +619,168 @@ public final class SkyAppStore: ObservableObject {
         }
     }
 
+    public func setConversationPinned(_ id: String, pinned: Bool) async {
+        if let updated: ConversationSummary = await executeCommand(
+            "update_conversation",
+            payload: [
+                "conversationId": .string(id),
+                "pinned": .bool(pinned),
+            ]
+        ) {
+            upsertConversation(updated)
+            persistCacheAsync()
+        }
+    }
+
+    public func setConversationMemoryPolicy(_ id: String, policy: MemoryPolicy) async {
+        if let updated: ConversationSummary = await executeCommand(
+            "update_conversation",
+            payload: [
+                "conversationId": .string(id),
+                "memoryPolicy": .string(policy.rawValue),
+            ]
+        ) {
+            upsertConversation(updated)
+            persistCacheAsync()
+        }
+    }
+
+    public func settleSideChat(_ id: String) async {
+        guard id != mainConversationId else { return }
+        if let existing = conversations.first(where: { $0.id == id }), existing.kind == .main {
+            return
+        }
+        guard let updated: ConversationSummary = await executeCommand(
+            "update_conversation",
+            payload: [
+                "conversationId": .string(id),
+                "archived": .bool(true),
+            ]
+        ) else {
+            return
+        }
+        lastSettledSideChat = updated
+        upsertConversation(updated)
+        await unsubscribeSideChat(conversationId: id)
+        if selectedConversationId == id {
+            selectedConversationId = mainConversationId
+        }
+        persistCacheAsync()
+    }
+
+    public func undoLastSettleSideChat() async {
+        guard let target = lastSettledSideChat else { return }
+        guard let updated: ConversationSummary = await executeCommand(
+            "update_conversation",
+            payload: [
+                "conversationId": .string(target.id),
+                "archived": .bool(false),
+            ]
+        ) else {
+            return
+        }
+        lastSettledSideChat = nil
+        upsertConversation(updated)
+        persistCacheAsync()
+    }
+
+    public func dismissLastSettledSideChat() {
+        lastSettledSideChat = nil
+    }
+
+    public func promoteSideChatToMain(_ id: String, summary: String? = nil) async -> ChatMessage? {
+        var payload: [String: JSONValue] = [
+            "conversationId": .string(id),
+        ]
+        if let trimmed = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            payload["summary"] = .string(trimmed)
+        }
+        guard let result: PromoteSideChatResult = await executeCommand("promote_side_chat", payload: payload) else {
+            return nil
+        }
+        upsertMessage(result.mainMessage, conversationId: result.mainMessage.conversationId)
+        persistCacheAsync()
+        return result.mainMessage
+    }
+
+    public func rolloverMainSegment(reason: String? = nil) async -> Bool {
+        var payload: [String: JSONValue] = [:]
+        if let reason, !reason.isEmpty {
+            payload["reason"] = .string(reason)
+        }
+        let result: RolloverMainSegmentResult? = await executeCommand("rollover_main_segment", payload: payload)
+        return result?.rolledOver ?? false
+    }
+
+    public func refreshMemoryOverview() async {
+        if let overview: WorkspaceMemoryOverview = await executeCommand("get_memory_overview") {
+            memoryOverview = overview
+        }
+    }
+
+    public func loadMemoryFile(path: String) async -> MemoryDocumentSnapshot? {
+        guard let snapshot: MemoryDocumentSnapshot = await executeCommand(
+            "get_memory_file",
+            payload: ["path": .string(path)]
+        ) else {
+            return nil
+        }
+        openedMemoryDocument = snapshot
+        return snapshot
+    }
+
+    public func searchMessages(
+        query: String,
+        scope: MessageSearchScope = .all,
+        conversationId: String? = nil,
+        limit: Int = 30
+    ) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearMessageSearch()
+            return
+        }
+        searchRequestGeneration &+= 1
+        let requestGeneration = searchRequestGeneration
+        isSearchingMessages = true
+
+        var payload: [String: JSONValue] = [
+            "query": .string(trimmed),
+            "scope": .string(scope.rawValue),
+            "limit": .int(Int64(max(1, limit))),
+        ]
+        if let conversationId, !conversationId.isEmpty {
+            payload["conversationId"] = .string(conversationId)
+        }
+
+        let response: SearchMessagesResult? = await executeCommand("search_messages", payload: payload)
+        guard requestGeneration == searchRequestGeneration else { return }
+        isSearchingMessages = false
+        if let response {
+            messageSearchResults = response.results
+        }
+    }
+
+    public func clearMessageSearch() {
+        searchRequestGeneration &+= 1
+        messageSearchResults = []
+        isSearchingMessages = false
+    }
+
+    public func refreshBackgroundTasks() async {
+        if let response: BackgroundTaskListResult = await executeCommand("list_background_tasks") {
+            activeTasks = sortAndCapTasks(response.tasks)
+        }
+    }
+
+    public func cancelBackgroundTask(_ taskId: String) async -> Bool {
+        let response: CancelBackgroundTaskResult? = await executeCommand(
+            "cancel_background_task",
+            payload: ["taskId": .string(taskId)]
+        )
+        return response?.cancelled ?? false
+    }
+
     public func deleteConversation(_ id: String) async {
         let result: DeleteConversationResponse? = await executeCommand(
             "delete_conversation",
@@ -663,14 +944,26 @@ public final class SkyAppStore: ObservableObject {
             }
             if let session = wsSession {
                 let includeArchived = showArchived
-                let selectedId = selectedConversationId
-                let afterSeq = selectedId.flatMap { messagesByConversation[$0]?.last?.seq }
+                var threadsToResubscribe = subscribedThreadIds
+                if let selectedId = selectedConversationId {
+                    threadsToResubscribe.insert(selectedId)
+                }
+                if let mainConversationId {
+                    threadsToResubscribe.insert(mainConversationId)
+                }
+                let sortedThreads = threadsToResubscribe.sorted()
+                var afterSeqByThread: [String: Int] = [:]
+                for threadId in sortedThreads {
+                    if let seq = messagesByConversation[threadId]?.last?.seq {
+                        afterSeqByThread[threadId] = seq
+                    }
+                }
                 let shouldSubscribeLogs = logsSubscribed
                 let cursor = lastLogCursor
                 Task { [weak self] in
                     try? await session.send(.subscribeShell(includeArchived: includeArchived))
-                    if let selectedId {
-                        await self?.sendSubscribeThread(conversationId: selectedId, afterSeq: afterSeq)
+                    for threadId in sortedThreads {
+                        await self?.sendSubscribeThread(conversationId: threadId, afterSeq: afterSeqByThread[threadId])
                     }
                     if shouldSubscribeLogs {
                         try? await session.send(.subscribeLogs(cursor: cursor))
@@ -681,10 +974,41 @@ public final class SkyAppStore: ObservableObject {
         case .pong:
             break
 
-        case .shellSnapshot(_, let snapshotConversations, let status, let jobs):
+        case .shellSnapshot(_, let snapshotConversations, let status, let jobs, let snapshotMainConversation, let snapshotSideChats, let snapshotActiveTasks):
             daemonStatus = status
             scheduledJobs = jobs
-            conversations = sortConversations(snapshotConversations)
+            var mergedById: [String: ConversationSummary] = [:]
+            for item in snapshotConversations {
+                mergedById[item.id] = item
+            }
+            if let snapshotSideChats {
+                for item in snapshotSideChats {
+                    mergedById[item.id] = item
+                }
+            }
+            if let snapshotMainConversation {
+                mergedById[snapshotMainConversation.id] = snapshotMainConversation
+            }
+            let mergedConversations = Array(mergedById.values)
+            conversations = sortConversations(mergedConversations)
+            if let snapshotActiveTasks {
+                activeTasks = sortAndCapTasks(snapshotActiveTasks)
+            }
+            let resolvedMain = snapshotMainConversation ?? mergedConversations.first(where: { $0.kind == .main })
+            if let resolvedMain {
+                mainConversationId = resolvedMain.id
+                if selectedConversationId == nil {
+                    selectedConversationId = resolvedMain.id
+                }
+                subscribedThreadIds.insert(resolvedMain.id)
+                if wsSession != nil {
+                    let mainId = resolvedMain.id
+                    let afterSeq = messagesByConversation[mainId]?.last?.seq
+                    Task { [weak self] in
+                        await self?.sendSubscribeThread(conversationId: mainId, afterSeq: afterSeq)
+                    }
+                }
+            }
             if case .connected(let existingIdentity) = connectionState, let host = status.host {
                 connectionState = .connected(
                     HostIdentity(
@@ -699,7 +1023,7 @@ public final class SkyAppStore: ObservableObject {
                 )
             }
             var updatedTurns: [String: ActiveTurnSummary] = [:]
-            for conversation in snapshotConversations {
+            for conversation in mergedConversations {
                 if let turn = conversation.activeTurn {
                     if let existing = activeTurns[conversation.id], existing.turnId == turn.turnId {
                         var merged = turn
@@ -896,6 +1220,9 @@ public final class SkyAppStore: ObservableObject {
             Task { [weak self] in
                 await self?.refreshScheduledJobs()
             }
+
+        case .taskUpdated(let task):
+            upsertBackgroundTask(task)
         }
     }
 
@@ -1037,6 +1364,7 @@ public final class SkyAppStore: ObservableObject {
     }
 
     private func sendSubscribeThread(conversationId: String, afterSeq: Int?) async {
+        subscribedThreadIds.insert(conversationId)
         guard let session = wsSession else { return }
         if afterSeq != nil {
             pendingAfterSeqSubscriptions.insert(conversationId)
@@ -1074,7 +1402,9 @@ public final class SkyAppStore: ObservableObject {
     }
 
     private func upsertConversation(_ conversation: ConversationSummary) {
-        if !showArchived && conversation.archivedAt != nil {
+        if conversation.kind == .main {
+            mainConversationId = conversation.id
+        } else if !showArchived && conversation.archivedAt != nil {
             conversations.removeAll(where: { $0.id == conversation.id })
             return
         }
@@ -1087,6 +1417,28 @@ public final class SkyAppStore: ObservableObject {
         if let activeTurn = conversation.activeTurn {
             activeTurns[conversation.id] = activeTurn
         }
+    }
+
+    private func upsertBackgroundTask(_ task: BackgroundTaskSummary) {
+        if let index = activeTasks.firstIndex(where: { $0.id == task.id }) {
+            activeTasks[index] = task
+        } else {
+            activeTasks.append(task)
+        }
+        activeTasks = sortAndCapTasks(activeTasks)
+    }
+
+    private func sortAndCapTasks(_ tasks: [BackgroundTaskSummary]) -> [BackgroundTaskSummary] {
+        let sorted = tasks.sorted { lhs, rhs in
+            if lhs.startedAt != rhs.startedAt {
+                return lhs.startedAt > rhs.startedAt
+            }
+            return lhs.id < rhs.id
+        }
+        if sorted.count > 20 {
+            return Array(sorted.prefix(20))
+        }
+        return sorted
     }
 
     private func setConversationActiveTurn(conversationId: String, turn: ActiveTurnSummary?) {
@@ -1104,8 +1456,16 @@ public final class SkyAppStore: ObservableObject {
         activeTurns.removeValue(forKey: id)
         queuedMessagesByConversation.removeValue(forKey: id)
         streamingTextByConversation.removeValue(forKey: id)
+        subscribedThreadIds.remove(id)
+        pendingAfterSeqSubscriptions.remove(id)
+        if lastSettledSideChat?.id == id {
+            lastSettledSideChat = nil
+        }
+        if mainConversationId == id {
+            mainConversationId = nil
+        }
         if selectedConversationId == id {
-            selectedConversationId = nil
+            selectedConversationId = mainConversationId
         }
     }
 
@@ -1160,6 +1520,17 @@ public final class SkyAppStore: ObservableObject {
 
     private func sortConversations(_ items: [ConversationSummary]) -> [ConversationSummary] {
         items.sorted { lhs, rhs in
+            if lhs.kind != rhs.kind {
+                return lhs.kind == .main
+            }
+            let lhsPinned = lhs.pinnedAt != nil
+            let rhsPinned = rhs.pinnedAt != nil
+            if lhsPinned != rhsPinned {
+                return lhsPinned
+            }
+            if let lhsPinnedAt = lhs.pinnedAt, let rhsPinnedAt = rhs.pinnedAt, lhsPinnedAt != rhsPinnedAt {
+                return lhsPinnedAt > rhsPinnedAt
+            }
             let lhsTime = lhs.lastMessageAt ?? lhs.updatedAt
             let rhsTime = rhs.lastMessageAt ?? rhs.updatedAt
             if lhsTime != rhsTime {
@@ -1174,6 +1545,12 @@ public final class SkyAppStore: ObservableObject {
         guard let snapshot = await localCache.load(hostId: hostId) else { return }
         if conversations.isEmpty {
             conversations = sortConversations(snapshot.conversations)
+            if mainConversationId == nil {
+                mainConversationId = conversations.first(where: { $0.kind == .main })?.id
+            }
+            if selectedConversationId == nil, let mainConversationId {
+                selectedConversationId = mainConversationId
+            }
         }
         for (conversationId, messages) in snapshot.messagesByConversation {
             if messagesByConversation[conversationId] == nil {

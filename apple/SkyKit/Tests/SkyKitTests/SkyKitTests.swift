@@ -326,16 +326,24 @@ final class SkyKitTests: XCTestCase {
         }
         """
         let shellFrame = try decoder.decode(SkyServerFrame.self, from: Data(shellSnapshotJSON.utf8))
-        guard case .shellSnapshot(let seq, let convs, let status, let jobs) = shellFrame else {
+        guard case .shellSnapshot(let seq, let convs, let status, let jobs, let mainConv, let sideChats, let activeTasks) = shellFrame else {
             return XCTFail("Expected shellSnapshot")
         }
         XCTAssertEqual(seq, 42)
         XCTAssertEqual(convs.count, 1)
         XCTAssertEqual(convs[0].source, .slackDM)
+        XCTAssertEqual(convs[0].kind, .side)
+        XCTAssertEqual(convs[0].memoryPolicy, .exclude)
+        XCTAssertNil(convs[0].parentMessageId)
+        XCTAssertNil(convs[0].pinnedAt)
+        XCTAssertNil(convs[0].activeSegment)
         XCTAssertEqual(convs[0].unreadCount, 2)
         XCTAssertEqual(convs[0].activeTurn?.tools.first?.toolName, "Bash")
         XCTAssertEqual(status.agent.backend, .pi)
         XCTAssertEqual(jobs.first?.kind, .cron)
+        XCTAssertNil(mainConv)
+        XCTAssertNil(sideChats)
+        XCTAssertNil(activeTasks)
 
         let threadSnapshotJSON = """
         {
@@ -1000,6 +1008,604 @@ final class SkyKitTests: XCTestCase {
         XCTAssertEqual(commands.map(\.0), ["send_message", "update_queued_message", "send_message", "cancel_queued_message"])
         XCTAssertEqual(commands[0].1["mode"], .string("queue"))
         XCTAssertEqual(commands[2].1["mode"], .string("steer"))
+    }
+
+    func testDecodeV7ShellSnapshotAndModels() throws {
+        let shellSnapshotJSON = """
+        {
+          "type": "shell_snapshot",
+          "latestSeq": 88,
+          "mainConversation": {
+            "id": "main",
+            "title": "Main",
+            "source": "app",
+            "kind": "main",
+            "memoryPolicy": "include",
+            "lastReadSeq": 80,
+            "links": [],
+            "createdAt": 1700000000000,
+            "updatedAt": 1700000088000,
+            "lastMessageAt": 1700000088000,
+            "messageCount": 40,
+            "latestSeq": 88,
+            "unreadCount": 1,
+            "activeSegment": {
+              "id": "seg-3",
+              "segmentIndex": 3,
+              "turnCount": 14,
+              "lastInputTokens": 20000,
+              "lastCacheReadTokens": 15000,
+              "lastCacheWriteTokens": 1200,
+              "startedAt": 1700000010000,
+              "lastTurnAt": 1700000088000
+            }
+          },
+          "sideChats": [
+            {
+              "id": "side-1",
+              "title": "SwiftUI Layout",
+              "source": "app",
+              "kind": "side",
+              "memoryPolicy": "exclude",
+              "parentMessageId": "msg-55",
+              "pinnedAt": 1700000050000,
+              "lastReadSeq": 5,
+              "links": [],
+              "createdAt": 1700000020000,
+              "updatedAt": 1700000060000,
+              "messageCount": 6,
+              "latestSeq": 6,
+              "unreadCount": 1
+            }
+          ],
+          "conversations": [
+            {
+              "id": "main",
+              "title": "Main",
+              "source": "app",
+              "kind": "main",
+              "memoryPolicy": "include",
+              "lastReadSeq": 80,
+              "links": [],
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000088000,
+              "lastMessageAt": 1700000088000,
+              "messageCount": 40,
+              "latestSeq": 88,
+              "unreadCount": 1,
+              "activeSegment": {
+                "id": "seg-3",
+                "segmentIndex": 3,
+                "turnCount": 14,
+                "lastInputTokens": 20000,
+                "lastCacheReadTokens": 15000,
+                "lastCacheWriteTokens": 1200,
+                "startedAt": 1700000010000,
+                "lastTurnAt": 1700000088000
+              }
+            },
+            {
+              "id": "side-1",
+              "title": "SwiftUI Layout",
+              "source": "app",
+              "kind": "side",
+              "memoryPolicy": "exclude",
+              "parentMessageId": "msg-55",
+              "pinnedAt": 1700000050000,
+              "lastReadSeq": 5,
+              "links": [],
+              "createdAt": 1700000020000,
+              "updatedAt": 1700000060000,
+              "messageCount": 6,
+              "latestSeq": 6,
+              "unreadCount": 1
+            }
+          ],
+          "activeTasks": [
+            {
+              "id": "task-1",
+              "title": "Deep codebase audit",
+              "status": "running",
+              "sourceConversationId": "main",
+              "startedAt": 1700000070000,
+              "summary": "Scanning SkyKit"
+            }
+          ],
+          "status": {
+            "instanceId": "inst-1",
+            "supervision": { "mode": "launchd" },
+            "process": {
+              "pid": 200,
+              "state": "running",
+              "startedAt": "2026-12-20T00:00:00.000Z",
+              "uptimeMs": 60000
+            },
+            "runtime": { "kind": "standalone", "state": "ready" },
+            "productVersion": "0.7.0",
+            "agent": { "backend": "claude-agent-sdk", "model": "anthropic/claude-opus-4-6" },
+            "activeWorkCount": 1,
+            "recentErrors": []
+          },
+          "scheduledJobs": []
+        }
+        """
+
+        let frame = try decoder.decode(SkyServerFrame.self, from: Data(shellSnapshotJSON.utf8))
+        guard case .shellSnapshot(
+            let seq,
+            let conversations,
+            _,
+            _,
+            let mainConversation,
+            let sideChats,
+            let activeTasks
+        ) = frame else {
+            return XCTFail("Expected v7 shellSnapshot")
+        }
+
+        XCTAssertEqual(seq, 88)
+        XCTAssertEqual(conversations.count, 2)
+        XCTAssertEqual(mainConversation?.id, "main")
+        XCTAssertEqual(mainConversation?.kind, .main)
+        XCTAssertEqual(mainConversation?.memoryPolicy, .include)
+        XCTAssertEqual(mainConversation?.activeSegment?.id, "seg-3")
+        XCTAssertEqual(mainConversation?.activeSegment?.segmentIndex, 3)
+        XCTAssertEqual(mainConversation?.activeSegment?.turnCount, 14)
+        XCTAssertEqual(mainConversation?.activeSegment?.cacheHitRate ?? -1, 0.75, accuracy: 0.0001)
+
+        let zeroTokenSegment = ActiveSegmentSummary(
+            id: "seg-0",
+            segmentIndex: 0,
+            turnCount: 0,
+            lastInputTokens: 0,
+            lastCacheReadTokens: 0,
+            lastCacheWriteTokens: 0,
+            startedAt: 1700000000000
+        )
+        XCTAssertNil(zeroTokenSegment.cacheHitRate)
+
+        XCTAssertEqual(sideChats?.count, 1)
+        XCTAssertEqual(sideChats?.first?.parentMessageId, "msg-55")
+        XCTAssertEqual(sideChats?.first?.pinnedAt, 1700000050000)
+        XCTAssertEqual(activeTasks?.count, 1)
+        XCTAssertEqual(activeTasks?.first?.status, .running)
+        XCTAssertEqual(activeTasks?.first?.sourceConversationId, "main")
+
+        let promotedMessageJSON = """
+        {
+          "seq": 89,
+          "id": "msg-promoted",
+          "conversationId": "main",
+          "role": "assistant",
+          "origin": "promoted",
+          "status": "completed",
+          "content": "[Promoted from side chat]",
+          "createdAt": 1700000090000,
+          "updatedAt": 1700000090000,
+          "attachments": []
+        }
+        """
+        let promotedMessage = try decoder.decode(ChatMessage.self, from: Data(promotedMessageJSON.utf8))
+        XCTAssertEqual(promotedMessage.origin, .promoted)
+
+        let taskUpdatedFrameJSON = """
+        {
+          "type": "shell_event",
+          "event": {
+            "type": "task_updated",
+            "task": {
+              "id": "task-1",
+              "title": "Deep codebase audit",
+              "status": "completed",
+              "sourceConversationId": "main",
+              "startedAt": 1700000070000,
+              "completedAt": 1700000095000,
+              "summary": "All checks passed",
+              "spillPath": "memory/tasks/task-1.md"
+            }
+          }
+        }
+        """
+        let taskEventFrame = try decoder.decode(SkyServerFrame.self, from: Data(taskUpdatedFrameJSON.utf8))
+        guard case .shellEvent(.taskUpdated(let task)) = taskEventFrame else {
+            return XCTFail("Expected taskUpdated shell event")
+        }
+        XCTAssertEqual(task.status, .completed)
+        XCTAssertEqual(task.spillPath, "memory/tasks/task-1.md")
+    }
+
+    func testLocalCacheDecodesLegacyV6Snapshot() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sky-cache-legacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let legacyJSON = """
+        {
+          "conversations": [
+            {
+              "id": "legacy-1",
+              "title": "Old Chat",
+              "source": "app",
+              "lastReadSeq": 2,
+              "links": [],
+              "createdAt": 1700000000000,
+              "updatedAt": 1700000005000,
+              "messageCount": 2,
+              "latestSeq": 2,
+              "unreadCount": 0
+            }
+          ],
+          "messagesByConversation": {
+            "legacy-1": [
+              {
+                "seq": 1,
+                "id": "m-1",
+                "conversationId": "legacy-1",
+                "role": "user",
+                "status": "completed",
+                "content": "hi",
+                "createdAt": 1700000001000,
+                "updatedAt": 1700000001000
+              }
+            ]
+          },
+          "updatedAt": 1000
+        }
+        """
+        let fileURL = tempDir.appendingPathComponent("host-legacy.json")
+        try Data(legacyJSON.utf8).write(to: fileURL)
+
+        let cache = SkyLocalCache(baseDirectory: tempDir)
+        let loaded = await cache.load(hostId: "host-legacy")
+        XCTAssertEqual(loaded?.conversations.count, 1)
+        XCTAssertEqual(loaded?.conversations.first?.kind, .side)
+        XCTAssertEqual(loaded?.conversations.first?.memoryPolicy, .exclude)
+        XCTAssertNil(loaded?.conversations.first?.activeSegment)
+        XCTAssertNil(loaded?.messagesByConversation["legacy-1"]?.first?.origin)
+    }
+
+    @MainActor
+    func testAppStoreMainThreadAutoSubscribeAndSideChatLifecycle() async throws {
+        let session = MockWebSocketSession()
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 10
+        ))
+
+        let mainConv = ConversationSummary(
+            id: "main",
+            title: "Main",
+            source: .app,
+            kind: .main,
+            memoryPolicy: .include,
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_010_000,
+            latestSeq: 10
+        )
+        let sideConv = ConversationSummary(
+            id: "side-1",
+            title: "Side Investigation",
+            source: .app,
+            kind: .side,
+            memoryPolicy: .exclude,
+            createdAt: 1_700_000_001_000,
+            updatedAt: 1_700_000_005_000,
+            latestSeq: 2
+        )
+        let status = DaemonStatus(
+            instanceId: "inst-1",
+            supervision: DaemonSupervision(mode: .foreground),
+            process: DaemonProcess(pid: 1, state: .running, startedAt: "2026-12-20T00:00:00Z", uptimeMs: 100),
+            runtime: DaemonRuntime(kind: .standalone, state: .ready),
+            productVersion: "0.7.0",
+            agent: DaemonAgent(backend: .claudeAgentSDK, model: "anthropic/claude-opus-4-6"),
+            activeWorkCount: 0
+        )
+
+        await session.yield(.shellSnapshot(
+            latestSeq: 10,
+            conversations: [mainConv, sideConv],
+            status: status,
+            scheduledJobs: [],
+            mainConversation: mainConv,
+            sideChats: [sideConv],
+            activeTasks: []
+        ))
+        try await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertEqual(store.mainConversationId, "main")
+        XCTAssertEqual(store.mainConversation?.id, "main")
+        XCTAssertEqual(store.selectedConversationId, "main")
+
+        await store.selectConversation("side-1")
+        XCTAssertEqual(store.selectedConversationId, "side-1")
+
+        await store.unsubscribeSideChat(conversationId: "main")
+        await store.unsubscribeSideChat(conversationId: "side-1")
+
+        let sentFrames = await session.sentFrames
+        let subscribedMain = sentFrames.contains { frame in
+            if case .subscribeThread(let id, _, _) = frame { return id == "main" }
+            return false
+        }
+        let subscribedSide = sentFrames.contains { frame in
+            if case .subscribeThread(let id, _, _) = frame { return id == "side-1" }
+            return false
+        }
+        let unsubscribedMain = sentFrames.contains { frame in
+            if case .unsubscribeThread(let id) = frame { return id == "main" }
+            return false
+        }
+        let unsubscribedSide = sentFrames.contains { frame in
+            if case .unsubscribeThread(let id) = frame { return id == "side-1" }
+            return false
+        }
+
+        XCTAssertTrue(subscribedMain)
+        XCTAssertTrue(subscribedSide)
+        XCTAssertFalse(unsubscribedMain)
+        XCTAssertTrue(unsubscribedSide)
+    }
+
+    @MainActor
+    func testAppStoreV7CommandsAndTaskUpdates() async throws {
+        let recorder = MockCommandRecorder()
+        let session = MockWebSocketSession { command, payload in
+            await recorder.record(command: command, payload: payload)
+            switch command {
+            case "create_side_chat":
+                return .object([
+                    "id": .string("side-new"),
+                    "title": payload["title"] ?? .string("New Side"),
+                    "source": .string("app"),
+                    "kind": .string("side"),
+                    "memoryPolicy": payload["memoryPolicy"] ?? .string("exclude"),
+                    "parentMessageId": payload["parentMessageId"] ?? .null,
+                    "pinnedAt": payload["pinned"] == .bool(true) ? .double(1_700_000_100_000) : .null,
+                    "lastReadSeq": .int(0),
+                    "links": .array([]),
+                    "createdAt": .int(1_700_000_100_000),
+                    "updatedAt": .int(1_700_000_100_000),
+                    "messageCount": .int(0),
+                    "latestSeq": .int(0),
+                    "unreadCount": .int(0),
+                ])
+            case "update_conversation":
+                let archived = payload["archived"] == .bool(true)
+                let pinned = payload["pinned"] == .bool(true)
+                let memoryPolicy = payload["memoryPolicy"] ?? .string("exclude")
+                return .object([
+                    "id": payload["conversationId"] ?? .string("side-new"),
+                    "title": .string("New Side"),
+                    "source": .string("app"),
+                    "kind": .string("side"),
+                    "memoryPolicy": memoryPolicy,
+                    "pinnedAt": pinned ? .double(1_700_000_200_000) : .null,
+                    "archivedAt": archived ? .int(1_700_000_300_000) : .null,
+                    "lastReadSeq": .int(0),
+                    "links": .array([]),
+                    "createdAt": .int(1_700_000_100_000),
+                    "updatedAt": .int(1_700_000_300_000),
+                    "messageCount": .int(0),
+                    "latestSeq": .int(0),
+                    "unreadCount": .int(0),
+                ])
+            case "promote_side_chat":
+                return .object([
+                    "mainMessage": .object([
+                        "seq": .int(15),
+                        "id": .string("msg-promoted-1"),
+                        "conversationId": .string("main"),
+                        "role": .string("assistant"),
+                        "origin": .string("promoted"),
+                        "status": .string("completed"),
+                        "content": .string("[Promoted] Decision locked"),
+                        "createdAt": .int(1_700_000_400_000),
+                        "updatedAt": .int(1_700_000_400_000),
+                        "attachments": .array([]),
+                    ]),
+                    "delta": .object([
+                        "id": .string("delta-1"),
+                        "kind": .string("side_chat_promoted"),
+                        "sourceId": .string("side-new"),
+                        "summary": .string("Decision locked"),
+                        "createdAt": .double(1_700_000_400_000),
+                    ]),
+                ])
+            case "rollover_main_segment":
+                return .object([
+                    "rolledOver": .bool(true),
+                    "closedSegment": .object([
+                        "id": .string("seg-1"),
+                        "conversationId": .string("main"),
+                        "segmentIndex": .int(1),
+                        "backend": .string("claude-agent-sdk"),
+                        "sessionId": .string("sess-1"),
+                        "model": .string("anthropic/claude-opus-4-6"),
+                        "status": .string("rolled_over"),
+                        "startSeq": .int(1),
+                        "endSeq": .int(15),
+                        "turnCount": .int(8),
+                        "lastInputTokens": .int(12000),
+                        "lastCacheReadTokens": .int(9000),
+                        "lastCacheWriteTokens": .int(500),
+                        "createdAt": .double(1_700_000_000_000),
+                        "closedAt": .double(1_700_000_500_000),
+                    ]),
+                ])
+            case "get_memory_overview":
+                return .object([
+                    "coreMemory": .object([
+                        "relativePath": .string("MEMORY.md"),
+                        "status": .string("available"),
+                        "sizeBytes": .int(128),
+                        "modifiedAt": .string("2026-12-20T00:00:00.000Z"),
+                        "content": .string("# Core Memory"),
+                    ]),
+                    "workingState": .object([
+                        "relativePath": .string("memory/_working.md"),
+                        "status": .string("available"),
+                        "sizeBytes": .int(64),
+                        "modifiedAt": .string("2026-12-20T01:00:00.000Z"),
+                        "content": .string("# Working"),
+                    ]),
+                    "dailyEpisodes": .array([
+                        .object([
+                            "key": .string("2026-12-20"),
+                            "relativePath": .string("memory/episodes/daily/2026-12-20.md"),
+                            "title": .string("Sky Redesign"),
+                            "date": .string("2026-12-20"),
+                            "preview": .string("Shipped v7 protocol"),
+                            "sizeBytes": .int(512),
+                            "modifiedAt": .string("2026-12-20T02:00:00.000Z"),
+                        ]),
+                    ]),
+                    "weeklyEpisodes": .array([]),
+                    "monthlyEpisodes": .array([]),
+                ])
+            case "get_memory_file":
+                return .object([
+                    "relativePath": payload["path"] ?? .string("memory/episodes/daily/2026-12-20.md"),
+                    "status": .string("available"),
+                    "sizeBytes": .int(512),
+                    "modifiedAt": .string("2026-12-20T02:00:00.000Z"),
+                    "content": .string("# Sky Redesign\nShipped v7 protocol"),
+                ])
+            case "search_messages":
+                return .object([
+                    "results": .array([
+                        .object([
+                            "message": .object([
+                                "seq": .int(15),
+                                "id": .string("msg-promoted-1"),
+                                "conversationId": .string("main"),
+                                "role": .string("assistant"),
+                                "origin": .string("promoted"),
+                                "status": .string("completed"),
+                                "content": .string("[Promoted] Decision locked"),
+                                "createdAt": .int(1_700_000_400_000),
+                                "updatedAt": .int(1_700_000_400_000),
+                                "attachments": .array([]),
+                            ]),
+                            "conversationId": .string("main"),
+                            "conversationKind": .string("main"),
+                            "conversationTitle": .string("Main"),
+                            "snippet": .string("Decision locked"),
+                        ]),
+                    ]),
+                ])
+            case "cancel_background_task":
+                return .object([
+                    "taskId": payload["taskId"] ?? .string("task-1"),
+                    "cancelled": .bool(true),
+                ])
+            default:
+                return .object([:])
+            }
+        }
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 10
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+
+        let created = await store.createSideChat(
+            title: "Architecture Side",
+            parentMessageId: "msg-10",
+            memoryPolicy: .include,
+            pinned: true
+        )
+        XCTAssertEqual(created?.id, "side-new")
+        XCTAssertEqual(store.activeSideChats.map(\.id), ["side-new"])
+
+        await store.setConversationPinned("side-new", pinned: true)
+        await store.setConversationMemoryPolicy("side-new", policy: .exclude)
+
+        let promoted = await store.promoteSideChatToMain("side-new", summary: "Decision locked")
+        XCTAssertEqual(promoted?.id, "msg-promoted-1")
+        XCTAssertEqual(promoted?.origin, .promoted)
+        XCTAssertEqual(store.messagesByConversation["main"]?.last?.id, "msg-promoted-1")
+
+        await store.settleSideChat("side-new")
+        XCTAssertEqual(store.lastSettledSideChat?.id, "side-new")
+        XCTAssertTrue(store.activeSideChats.isEmpty)
+
+        await store.undoLastSettleSideChat()
+        XCTAssertNil(store.lastSettledSideChat)
+        XCTAssertEqual(store.activeSideChats.map(\.id), ["side-new"])
+
+        let rolledOver = await store.rolloverMainSegment()
+        XCTAssertTrue(rolledOver)
+
+        await store.refreshMemoryOverview()
+        XCTAssertEqual(store.memoryOverview?.coreMemory.relativePath, "MEMORY.md")
+        XCTAssertEqual(store.memoryOverview?.dailyEpisodes.count, 1)
+
+        let doc = await store.loadMemoryFile(path: "memory/episodes/daily/2026-12-20.md")
+        XCTAssertEqual(doc?.status, .available)
+        XCTAssertEqual(store.openedMemoryDocument?.relativePath, "memory/episodes/daily/2026-12-20.md")
+
+        await store.searchMessages(query: "Decision", scope: .main, limit: 10)
+        XCTAssertFalse(store.isSearchingMessages)
+        XCTAssertEqual(store.messageSearchResults.count, 1)
+        XCTAssertEqual(store.messageSearchResults.first?.conversationKind, .main)
+
+        store.clearMessageSearch()
+        XCTAssertTrue(store.messageSearchResults.isEmpty)
+
+        for idx in 1...25 {
+            store.applyServerFrame(.shellEvent(event: .taskUpdated(BackgroundTaskSummary(
+                id: "task-\(idx)",
+                title: "Task \(idx)",
+                status: idx == 25 ? .running : .completed,
+                sourceConversationId: "main",
+                startedAt: Double(1_700_000_000_000 + idx * 1000)
+            ))))
+        }
+        XCTAssertEqual(store.activeTasks.count, 20)
+        XCTAssertEqual(store.activeTasks.first?.id, "task-25")
+        XCTAssertEqual(store.activeTasks.last?.id, "task-6")
+        XCTAssertEqual(store.runningBackgroundTasks.map(\.id), ["task-25"])
+
+        let cancelled = await store.cancelBackgroundTask("task-25")
+        XCTAssertTrue(cancelled)
+
+        let recorded = await recorder.all()
+        XCTAssertEqual(
+            recorded.map(\.0),
+            [
+                "create_side_chat",
+                "update_conversation",
+                "update_conversation",
+                "promote_side_chat",
+                "update_conversation",
+                "update_conversation",
+                "rollover_main_segment",
+                "get_memory_overview",
+                "get_memory_file",
+                "search_messages",
+                "cancel_background_task",
+            ]
+        )
     }
 }
 
