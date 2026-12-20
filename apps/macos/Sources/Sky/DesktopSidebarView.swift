@@ -7,19 +7,37 @@ struct DesktopSidebarView: View {
     @ObservedObject var store: SkyAppStore
     @ObservedObject var hostModel: HostServiceModel
 
-    @State private var isShowingSearch = false
     @State private var isRunningExpanded = true
     @State private var isShowingHostPopover = false
     @State private var renamingConversation: ConversationSummary?
     @State private var renameDraft = ""
-    @FocusState private var isSearchFocused: Bool
 
-    private var runningConversations: [ConversationSummary] {
-        store.filteredConversations.filter { isConversationRunning($0) }
+    private var mainConversation: ConversationSummary? {
+        store.mainConversation
     }
 
-    private var regularConversations: [ConversationSummary] {
-        store.filteredConversations.filter { !isConversationRunning($0) }
+    private var isMainRunning: Bool {
+        guard let mainId = store.mainConversationId ?? mainConversation?.id else {
+            return false
+        }
+        return store.activeTurns[mainId] != nil || mainConversation?.activeTurn != nil
+    }
+
+    private var mainUnreadCount: Int {
+        mainConversation?.unreadCount ?? 0
+    }
+
+    private var runningSideChats: [ConversationSummary] {
+        store.runningSideChats
+    }
+
+    private var regularActiveSideChats: [ConversationSummary] {
+        let runningIds = Set(runningSideChats.map(\.id))
+        return store.activeSideChats.filter { !runningIds.contains($0.id) }
+    }
+
+    private var archivedSideChats: [ConversationSummary] {
+        store.archivedSideChats
     }
 
     var body: some View {
@@ -29,10 +47,10 @@ struct DesktopSidebarView: View {
 
             Group {
                 switch model.destination {
-                case .chat:
-                    chatSidebarContent
                 case .settings(let activeSection):
                     settingsSidebarContent(activeSection: activeSection)
+                default:
+                    workspaceSidebarContent
                 }
             }
 
@@ -44,19 +62,8 @@ struct DesktopSidebarView: View {
         }
         .frame(width: 268)
         .background(SkyPalette.sidebarBackground)
-        .onChange(of: model.searchFocusNonce) { _ in
-            if model.destination != .chat {
-                model.destination = .chat
-            }
-            withAnimation(.easeOut(duration: 0.16)) {
-                isShowingSearch = true
-            }
-            DispatchQueue.main.async {
-                isSearchFocused = true
-            }
-        }
         .alert(
-            "대화 이름 변경",
+            "사이드챗 이름 변경",
             isPresented: Binding(
                 get: { renamingConversation != nil },
                 set: { presented in
@@ -82,7 +89,7 @@ struct DesktopSidebarView: View {
         }
     }
 
-    private var chatSidebarContent: some View {
+    private var workspaceSidebarContent: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("Sky")
@@ -93,133 +100,190 @@ struct DesktopSidebarView: View {
 
                 SidebarHeaderIconButton(
                     systemImage: "magnifyingglass",
-                    isActive: isShowingSearch || !store.searchQuery.isEmpty,
-                    helpText: "검색"
-                ) {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        if isShowingSearch && store.searchQuery.isEmpty {
-                            isShowingSearch = false
-                        } else {
-                            isShowingSearch = true
-                            DispatchQueue.main.async {
-                                isSearchFocused = true
-                            }
-                        }
-                    }
-                }
-
-                SidebarHeaderIconButton(
-                    systemImage: "square.and.pencil",
                     disabled: !store.isConnected,
-                    helpText: "새 대화"
+                    helpText: "통합 검색 (⌘K)"
                 ) {
-                    model.startFreshThreadLanding()
+                    model.openSearchSheet()
                 }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
 
-            if isShowingSearch || !store.searchQuery.isEmpty {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(SkyPalette.tertiaryInk)
+            VStack(alignment: .leading, spacing: 2) {
+                PrimaryNavRow(
+                    title: "메인 채팅",
+                    systemImage: "bubble.left.and.bubble.right.fill",
+                    isSelected: model.destination == .mainChat,
+                    isDisabled: false,
+                    isRunning: isMainRunning,
+                    hasUnreadDot: !isMainRunning && mainUnreadCount > 0 && model.destination != .mainChat,
+                    badgeCount: nil
+                ) {
+                    model.openMainChat()
+                }
 
-                    TextField("검색", text: $store.searchQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .focused($isSearchFocused)
+                PrimaryNavRow(
+                    title: "기억",
+                    systemImage: "brain",
+                    isSelected: model.destination == .memory,
+                    isDisabled: !store.isConnected,
+                    isRunning: false,
+                    hasUnreadDot: false,
+                    badgeCount: nil
+                ) {
+                    model.openMemory()
+                }
 
-                    if !store.searchQuery.isEmpty {
-                        Button {
-                            store.searchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(SkyPalette.tertiaryInk)
-                        }
-                        .buttonStyle(.plain)
+                PrimaryNavRow(
+                    title: "예약 · 루틴",
+                    systemImage: "clock",
+                    isSelected: model.destination == .routines,
+                    isDisabled: !store.isConnected,
+                    isRunning: false,
+                    hasUnreadDot: false,
+                    badgeCount: store.runningBackgroundTasks.isEmpty ? nil : store.runningBackgroundTasks.count
+                ) {
+                    model.openRoutines()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+
+            Rectangle()
+                .fill(SkyPalette.hairline)
+                .frame(height: 1)
+                .padding(.horizontal, 14)
+
+            HStack(spacing: 4) {
+                Text("사이드챗")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(SkyPalette.secondaryInk)
+
+                Spacer()
+
+                SidebarSmallIconButton(
+                    systemImage: "plus",
+                    disabled: !store.isConnected,
+                    helpText: "새 사이드챗 (⌘N)"
+                ) {
+                    model.openNewSideChatDraft()
+                }
+
+                SidebarSmallIconButton(
+                    systemImage: store.showArchived ? "archivebox.fill" : "archivebox",
+                    isActive: store.showArchived,
+                    disabled: !store.isConnected,
+                    helpText: store.showArchived ? "보관됨 숨기기" : "보관됨 보기"
+                ) {
+                    Task {
+                        await store.setShowArchived(!store.showArchived)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(SkyPalette.subtleFill)
-                )
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if !runningConversations.isEmpty {
+                    if !runningSideChats.isEmpty {
                         Button {
                             withAnimation(.easeOut(duration: 0.16)) {
                                 isRunningExpanded.toggle()
                             }
                         } label: {
                             HStack(spacing: 6) {
-                                Text("작업 중")
-                                    .font(.system(size: 11.5, weight: .medium))
+                                Text("작업 중 \(runningSideChats.count)")
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(SkyPalette.secondaryInk)
                                 Spacer()
-                                Text("\(runningConversations.count)")
-                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(SkyPalette.secondaryInk)
                                 Image(systemName: isRunningExpanded ? "chevron.down" : "chevron.right")
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(SkyPalette.tertiaryInk)
                             }
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 5)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
                         if isRunningExpanded {
-                            ForEach(runningConversations) { conversation in
-                                threadRow(conversation, isRunning: true)
+                            ForEach(runningSideChats) { conversation in
+                                sideChatRow(conversation, isRunning: true, isArchived: false)
                             }
                         }
 
-                        Rectangle()
-                            .fill(SkyPalette.hairline)
-                            .frame(height: 1)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
+                        if !regularActiveSideChats.isEmpty {
+                            Rectangle()
+                                .fill(SkyPalette.hairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                        }
                     }
 
-                    ForEach(regularConversations) { conversation in
-                        threadRow(conversation, isRunning: false)
+                    ForEach(regularActiveSideChats) { conversation in
+                        sideChatRow(conversation, isRunning: false, isArchived: false)
+                    }
+
+                    if store.showArchived {
+                        if !runningSideChats.isEmpty || !regularActiveSideChats.isEmpty {
+                            Rectangle()
+                                .fill(SkyPalette.hairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("보관됨 \(archivedSideChats.count)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(SkyPalette.tertiaryInk)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+
+                        ForEach(archivedSideChats) { conversation in
+                            sideChatRow(conversation, isRunning: false, isArchived: true)
+                        }
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             }
 
             if store.isConnected {
+                Rectangle()
+                    .fill(SkyPalette.hairline)
+                    .frame(height: 1)
+                    .padding(.horizontal, 14)
+
                 Button {
                     Task {
                         await store.setShowArchived(!store.showArchived)
                     }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Image(systemName: store.showArchived ? "archivebox.fill" : "archivebox")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(store.showArchived ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
 
-                        Text(store.showArchived ? "보관됨 표시 중" : "보관됨")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(store.showArchived ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                        Text(
+                            store.showArchived
+                                ? "보관됨 \(archivedSideChats.count)"
+                                : (archivedSideChats.isEmpty ? "보관됨" : "보관됨 \(archivedSideChats.count)")
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(store.showArchived ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
 
                         Spacer()
 
-                        Image(systemName: store.showArchived ? "checkmark" : "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        Image(systemName: store.showArchived ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(SkyPalette.tertiaryInk)
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 9)
                     .contentShape(Rectangle())
                 }
@@ -231,7 +295,7 @@ struct DesktopSidebarView: View {
     private func settingsSidebarContent(activeSection: DesktopSettingsSection) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                model.destination = .chat
+                model.openMainChat()
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "chevron.left")
@@ -309,7 +373,7 @@ struct DesktopSidebarView: View {
                 helpText: "설정"
             ) {
                 if model.isInSettings {
-                    model.destination = .chat
+                    model.openMainChat()
                 } else {
                     model.openSettings(.connections)
                 }
@@ -319,38 +383,162 @@ struct DesktopSidebarView: View {
         .padding(.vertical, 10)
     }
 
-    private func isConversationRunning(_ conversation: ConversationSummary) -> Bool {
-        store.activeTurns[conversation.id] != nil || conversation.activeTurn != nil
+    private func isSideChatSelected(_ id: String) -> Bool {
+        if case .sideChat(let activeId) = model.destination, activeId == id {
+            return true
+        }
+        return false
     }
 
-    private func threadRow(_ conversation: ConversationSummary, isRunning: Bool) -> some View {
-        SidebarThreadRow(
-            conversation: conversation,
-            isSelected: store.selectedConversationId == conversation.id && model.destination == .chat,
-            isRunning: isRunning
-        ) {
-            model.selectConversation(conversation.id)
+    private func isSideChatInSplit(_ id: String) -> Bool {
+        if case .sideChat(let splitId) = model.rightPanelMode, splitId == id {
+            return true
         }
+        return false
+    }
+
+    private func sideChatRow(
+        _ conversation: ConversationSummary,
+        isRunning: Bool,
+        isArchived: Bool
+    ) -> some View {
+        SidebarSideChatRow(
+            conversation: conversation,
+            isSelected: isSideChatSelected(conversation.id),
+            isInSplit: isSideChatInSplit(conversation.id),
+            isRunning: isRunning,
+            isArchived: isArchived,
+            onTap: {
+                model.openSideChat(conversation.id)
+            },
+            onOpenSplit: {
+                model.openSideChatInSplit(conversation.id)
+            },
+            onSettle: {
+                model.settleSideChat(conversation.id)
+            },
+            onUnarchive: {
+                Task {
+                    await store.setConversationArchived(conversation.id, archived: false)
+                }
+            }
+        )
         .contextMenu {
+            Button("스플릿으로 열기") {
+                model.openSideChatInSplit(conversation.id)
+            }
+            Button("메인에 요약 반영") {
+                Task {
+                    _ = await store.promoteSideChatToMain(conversation.id)
+                }
+            }
+            Divider()
+            Button(conversation.pinnedAt == nil ? "고정" : "고정 해제") {
+                Task {
+                    await store.setConversationPinned(
+                        conversation.id,
+                        pinned: conversation.pinnedAt == nil
+                    )
+                }
+            }
+            Button(conversation.memoryPolicy == .include ? "기억에서 제외" : "기억에 포함") {
+                Task {
+                    await store.setConversationMemoryPolicy(
+                        conversation.id,
+                        policy: conversation.memoryPolicy == .include ? .exclude : .include
+                    )
+                }
+            }
             Button("이름 변경") {
                 renameDraft = conversation.title ?? ""
                 renamingConversation = conversation
             }
-            Button(conversation.archivedAt == nil ? "보관" : "보관 해제") {
-                Task {
-                    await store.setConversationArchived(
-                        conversation.id,
-                        archived: conversation.archivedAt == nil
-                    )
+            if conversation.archivedAt == nil {
+                Button("보관") {
+                    model.settleSideChat(conversation.id)
+                }
+            } else {
+                Button("보관 해제") {
+                    Task {
+                        await store.setConversationArchived(conversation.id, archived: false)
+                    }
                 }
             }
             Divider()
             Button("삭제", role: .destructive) {
-                Task {
-                    await store.deleteConversation(conversation.id)
-                }
+                model.deleteSideChat(conversation.id)
             }
         }
+    }
+}
+
+private struct PrimaryNavRow: View {
+    let title: String
+    let systemImage: String
+    let isSelected: Bool
+    let isDisabled: Bool
+    let isRunning: Bool
+    let hasUnreadDot: Bool
+    let badgeCount: Int?
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(
+                        isDisabled
+                            ? SkyPalette.tertiaryInk.opacity(0.5)
+                            : (isSelected ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                    )
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(
+                        isDisabled
+                            ? SkyPalette.tertiaryInk.opacity(0.6)
+                            : SkyPalette.primaryInk
+                    )
+
+                Spacer(minLength: 4)
+
+                if isRunning {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityHidden(true)
+                } else if hasUnreadDot {
+                    Circle()
+                        .fill(SkyPalette.primaryInk)
+                        .frame(width: 6, height: 6)
+                }
+
+                if let badgeCount, badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(SkyPalette.primaryButtonForeground)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(SkyPalette.primaryButtonFill))
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8.5)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? SkyPalette.sidebarSelection
+                            : (isHovering && !isDisabled ? SkyPalette.sidebarHover : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { isHovering = $0 }
     }
 }
 
@@ -388,108 +576,193 @@ private struct SidebarHeaderIconButton: View {
     }
 }
 
-private struct SidebarThreadRow: View {
+private struct SidebarSmallIconButton: View {
+    let systemImage: String
+    var isActive: Bool = false
+    var disabled: Bool = false
+    var helpText: String = ""
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(
+                    disabled
+                        ? SkyPalette.tertiaryInk.opacity(0.45)
+                        : (isActive ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                )
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            isActive
+                                ? SkyPalette.sidebarSelection
+                                : (isHovering ? SkyPalette.sidebarHover : Color.clear)
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(helpText)
+        .onHover { isHovering = $0 }
+    }
+}
+
+private struct SidebarSideChatRow: View {
     let conversation: ConversationSummary
     let isSelected: Bool
+    let isInSplit: Bool
     let isRunning: Bool
+    let isArchived: Bool
     let onTap: () -> Void
+    let onOpenSplit: () -> Void
+    let onSettle: () -> Void
+    let onUnarchive: () -> Void
     @State private var isHovering = false
 
     private var displayTitle: String {
         if let title = conversation.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
         }
-        return "새 대화"
+        return "새 사이드챗"
     }
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    if isRunning {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .accessibilityHidden(true)
-                    } else if conversation.unreadCount > 0 {
-                        Circle()
-                            .fill(SkyPalette.primaryInk)
-                            .frame(width: 6, height: 6)
+        HStack(spacing: 6) {
+            Button(action: onTap) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        if isRunning {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .accessibilityHidden(true)
+                        } else if conversation.pinnedAt != nil {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(SkyPalette.secondaryInk)
+                        } else if conversation.unreadCount > 0 {
+                            Circle()
+                                .fill(SkyPalette.primaryInk)
+                                .frame(width: 6, height: 6)
+                        }
+
+                        Text(displayTitle)
+                            .font(
+                                .system(
+                                    size: 13,
+                                    weight: isSelected || conversation.unreadCount > 0 ? .semibold : .medium
+                                )
+                            )
+                            .foregroundStyle(isArchived ? SkyPalette.secondaryInk : SkyPalette.primaryInk)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if !isHovering {
+                            if isInSplit {
+                                Image(systemName: "rectangle.righthalf.inset.filled")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(SkyPalette.secondaryInk)
+                            } else if let timestamp = SkyFormatters.relativeTimestamp(
+                                fromMillis: conversation.lastMessageAt ?? conversation.updatedAt
+                            ) {
+                                Text(timestamp)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(SkyPalette.tertiaryInk)
+                            }
+                        }
                     }
 
-                    Text(displayTitle)
-                        .font(.system(size: 13, weight: isSelected || conversation.unreadCount > 0 ? .semibold : .medium))
-                        .foregroundStyle(SkyPalette.primaryInk)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        if let preview = conversation.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !preview.isEmpty {
+                            Text(preview)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(SkyPalette.secondaryInk)
+                                .lineLimit(1)
+                        } else if isArchived {
+                            Text("보관됨")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(SkyPalette.tertiaryInk)
+                        }
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 0)
 
-                    if let timestamp = SkyFormatters.relativeTimestamp(
-                        fromMillis: conversation.lastMessageAt ?? conversation.updatedAt
-                    ) {
-                        Text(timestamp)
-                            .font(.system(size: 11))
-                            .foregroundStyle(SkyPalette.tertiaryInk)
+                        if conversation.unreadCount > 0 && !isRunning && !isHovering {
+                            Text("\(conversation.unreadCount)")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(SkyPalette.primaryButtonForeground)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(SkyPalette.primaryButtonFill))
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
-                HStack(spacing: 5) {
-                    sourceIcon
-
-                    if let preview = conversation.lastMessagePreview?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !preview.isEmpty {
-                        Text(preview)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(SkyPalette.secondaryInk)
-                            .lineLimit(1)
-                    } else if conversation.archivedAt != nil {
-                        Text("보관됨")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(SkyPalette.tertiaryInk)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    if conversation.unreadCount > 0 && !isRunning {
-                        Text("\(conversation.unreadCount)")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(SkyPalette.primaryButtonForeground)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(SkyPalette.primaryButtonFill))
+            if isHovering {
+                HStack(spacing: 2) {
+                    if isArchived {
+                        RowHoverActionButton(
+                            systemImage: "arrow.uturn.backward",
+                            helpText: "보관 해제",
+                            action: onUnarchive
+                        )
+                    } else {
+                        RowHoverActionButton(
+                            systemImage: "rectangle.righthalf.inset.filled",
+                            helpText: "스플릿으로 열기",
+                            action: onOpenSplit
+                        )
+                        RowHoverActionButton(
+                            systemImage: "checkmark",
+                            helpText: "정리 · 보관",
+                            action: onSettle
+                        )
                     }
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? SkyPalette.sidebarSelection
-                            : (isHovering ? SkyPalette.sidebarHover : Color.clear)
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(
+                    isSelected
+                        ? SkyPalette.sidebarSelection
+                        : (isHovering ? SkyPalette.sidebarHover : Color.clear)
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onHover { isHovering = $0 }
     }
+}
 
-    @ViewBuilder
-    private var sourceIcon: some View {
-        switch conversation.source {
-        case .app:
-            EmptyView()
-        case .slackDM:
-            Image(systemName: "number")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(SkyPalette.tertiaryInk)
-        case .scheduled:
-            Image(systemName: "clock")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(SkyPalette.tertiaryInk)
+private struct RowHoverActionButton: View {
+    let systemImage: String
+    let helpText: String
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovering ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isHovering ? SkyPalette.sidebarSelection : SkyPalette.subtleFill)
+                )
         }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .onHover { isHovering = $0 }
     }
 }
 

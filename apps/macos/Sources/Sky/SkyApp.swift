@@ -4,19 +4,32 @@ import SkyKit
 import SwiftUI
 
 enum DesktopDestination: Equatable, Sendable {
-    case chat
+    case mainChat
+    case sideChat(String)
+    case sideChatDraft(parentMessageId: String?, parentPreview: String?)
+    case memory
+    case routines
     case settings(DesktopSettingsSection)
+}
+
+enum DesktopRightPanelMode: Equatable, Sendable {
+    case sideChat(String)
+    case sideChatDraft(parentMessageId: String?, parentPreview: String?)
+    case inspector
 }
 
 @MainActor
 final class SkyDesktopModel: ObservableObject {
     @Published var role: SkyAppRole?
-    @Published var destination: DesktopDestination = .chat
+    @Published var destination: DesktopDestination = .mainChat
+    @Published var rightPanelMode: DesktopRightPanelMode? = nil
     @Published var isSidebarVisible = true
     @Published var isShowingAddHostSheet = false
+    @Published var isShowingSearchSheet = false
     @Published var draftModelOverride: String?
-    @Published var searchFocusNonce = 0
+    @Published var splitDraftModelOverride: String?
     @Published private(set) var isConnected = false
+    @Published private(set) var hasUndoableSettle = false
     @Published private(set) var localConnectionError: String?
 
     let store: SkyAppStore
@@ -47,6 +60,21 @@ final class SkyDesktopModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        store.$mainConversationId
+            .sink { [weak self] mainId in
+                guard let self, let mainId else { return }
+                if self.destination == .mainChat {
+                    self.store.selectedConversationId = mainId
+                }
+            }
+            .store(in: &cancellables)
+
+        store.$lastSettledSideChat
+            .sink { [weak self] settled in
+                self?.hasUndoableSettle = settled != nil
+            }
+            .store(in: &cancellables)
+
         hostModel.$snapshot
             .sink { [weak self] snapshot in
                 self?.handleHostSnapshotChange(snapshot)
@@ -61,6 +89,15 @@ final class SkyDesktopModel: ObservableObject {
             return true
         }
         return false
+    }
+
+    var isSideChatSplitOpen: Bool {
+        switch rightPanelMode {
+        case .sideChat, .sideChatDraft:
+            return true
+        case .inspector, nil:
+            return false
+        }
     }
 
     var activeHostDisplayName: String {
@@ -119,6 +156,8 @@ final class SkyDesktopModel: ObservableObject {
         localConnectionError = nil
         isProvisioningLocal = false
         usedCachedLocalToken = false
+        destination = .mainChat
+        rightPanelMode = nil
         role = newRole
         roleStore.save(newRole)
         activateCurrentRole()
@@ -144,6 +183,8 @@ final class SkyDesktopModel: ObservableObject {
         localConnectionError = nil
         isProvisioningLocal = false
         usedCachedLocalToken = false
+        destination = .mainChat
+        rightPanelMode = nil
         role = .remote
         roleStore.save(.remote)
         Task {
@@ -167,7 +208,8 @@ final class SkyDesktopModel: ObservableObject {
         )
         role = .remote
         roleStore.save(.remote)
-        destination = .chat
+        destination = .mainChat
+        rightPanelMode = nil
     }
 
     func removeRemoteProfile(_ profile: SkyConnectionProfile) {
@@ -179,6 +221,7 @@ final class SkyDesktopModel: ObservableObject {
     }
 
     func openSettings(_ section: DesktopSettingsSection = .connections) {
+        let previousDestination = destination
         let resolved: DesktopSettingsSection
         if section.requiresConnection && !store.isConnected {
             resolved = .connections
@@ -194,6 +237,7 @@ final class SkyDesktopModel: ObservableObject {
         if resolved == .connections {
             hostModel.ensureStatusLoaded()
         }
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: rightPanelMode)
     }
 
     func toggleSidebar() {
@@ -202,38 +246,226 @@ final class SkyDesktopModel: ObservableObject {
         }
     }
 
-    func focusSearch() {
-        if !isSidebarVisible {
-            withAnimation(.easeOut(duration: 0.2)) {
-                isSidebarVisible = true
+    func openSearchSheet() {
+        guard store.isConnected else { return }
+        isShowingSearchSheet = true
+    }
+
+    func openMainChat() {
+        let previousDestination = destination
+        destination = .mainChat
+        if let mainId = store.mainConversationId ?? store.mainConversation?.id {
+            store.selectedConversationId = mainId
+            Task {
+                await store.subscribeThread(conversationId: mainId)
             }
         }
-        searchFocusNonce &+= 1
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: rightPanelMode)
     }
 
-    func selectConversation(_ id: String) {
-        destination = .chat
-        Task {
-            await store.selectConversation(id)
+    func openMemory() {
+        let previousDestination = destination
+        destination = .memory
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: rightPanelMode)
+    }
+
+    func openRoutines() {
+        let previousDestination = destination
+        destination = .routines
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: rightPanelMode)
+    }
+
+    func openSideChat(_ id: String) {
+        let previousDestination = destination
+        let previousRightPanel = rightPanelMode
+        if case .sideChat(let splitId) = rightPanelMode, splitId == id {
+            withAnimation(.easeOut(duration: 0.2)) {
+                rightPanelMode = nil
+            }
         }
+        destination = .sideChat(id)
+        store.selectedConversationId = id
+        Task {
+            await store.subscribeThread(conversationId: id)
+        }
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
     }
 
-    func startFreshThreadLanding() {
-        destination = .chat
+    func openNewSideChatDraft(parentMessageId: String? = nil, parentPreview: String? = nil) {
+        guard store.isConnected else { return }
+        let previousDestination = destination
         draftModelOverride = nil
+        destination = .sideChatDraft(parentMessageId: parentMessageId, parentPreview: parentPreview)
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: rightPanelMode)
+    }
+
+    func openSideChatInSplit(_ id: String) {
+        guard store.isConnected else { return }
+        let previousDestination = destination
+        let previousRightPanel = rightPanelMode
+        if case .sideChat(let centerId) = destination, centerId == id {
+            destination = .mainChat
+            if let mainId = store.mainConversationId ?? store.mainConversation?.id {
+                store.selectedConversationId = mainId
+            }
+        }
+        withAnimation(.easeOut(duration: 0.2)) {
+            rightPanelMode = .sideChat(id)
+        }
         Task {
-            await store.selectConversation(nil)
+            await store.subscribeThread(conversationId: id)
+        }
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
+    }
+
+    func openSideChatDraftInSplit(parentMessageId: String? = nil, parentPreview: String? = nil) {
+        guard store.isConnected else { return }
+        let previousRightPanel = rightPanelMode
+        splitDraftModelOverride = nil
+        withAnimation(.easeOut(duration: 0.2)) {
+            rightPanelMode = .sideChatDraft(parentMessageId: parentMessageId, parentPreview: parentPreview)
+        }
+        syncSubscriptions(previousDestination: destination, previousRightPanel: previousRightPanel)
+    }
+
+    func clearDraftParentContext(inSplitPane: Bool) {
+        if inSplitPane {
+            if case .sideChatDraft = rightPanelMode {
+                rightPanelMode = .sideChatDraft(parentMessageId: nil, parentPreview: nil)
+            }
+        } else {
+            if case .sideChatDraft = destination {
+                destination = .sideChatDraft(parentMessageId: nil, parentPreview: nil)
+            }
         }
     }
 
-    func sendFromFreshLanding(
+    func toggleQuickSideChatSplit() {
+        guard store.isConnected else { return }
+        if isSideChatSplitOpen {
+            closeRightPanel()
+        } else {
+            openSideChatDraftInSplit()
+        }
+    }
+
+    func toggleInspector() {
+        guard store.isConnected else { return }
+        let previousRightPanel = rightPanelMode
+        withAnimation(.easeOut(duration: 0.2)) {
+            if rightPanelMode == .inspector {
+                rightPanelMode = nil
+            } else {
+                rightPanelMode = .inspector
+            }
+        }
+        if rightPanelMode == .inspector {
+            Task {
+                await store.refreshBackgroundTasks()
+                await store.refreshScheduledJobs()
+            }
+        }
+        syncSubscriptions(previousDestination: destination, previousRightPanel: previousRightPanel)
+    }
+
+    func closeRightPanel() {
+        let previousRightPanel = rightPanelMode
+        withAnimation(.easeOut(duration: 0.2)) {
+            rightPanelMode = nil
+        }
+        syncSubscriptions(previousDestination: destination, previousRightPanel: previousRightPanel)
+    }
+
+    func expandSplitToCenter() {
+        let previousDestination = destination
+        let previousRightPanel = rightPanelMode
+        switch rightPanelMode {
+        case .sideChat(let id):
+            withAnimation(.easeOut(duration: 0.2)) {
+                rightPanelMode = nil
+            }
+            destination = .sideChat(id)
+            store.selectedConversationId = id
+        case .sideChatDraft(let parentMessageId, let parentPreview):
+            draftModelOverride = splitDraftModelOverride
+            splitDraftModelOverride = nil
+            withAnimation(.easeOut(duration: 0.2)) {
+                rightPanelMode = nil
+            }
+            destination = .sideChatDraft(parentMessageId: parentMessageId, parentPreview: parentPreview)
+        case .inspector, nil:
+            break
+        }
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
+    }
+
+    func settleSideChat(_ id: String) {
+        let previousDestination = destination
+        let previousRightPanel = rightPanelMode
+        if case .sideChat(let centerId) = destination, centerId == id {
+            destination = .mainChat
+            if let mainId = store.mainConversationId ?? store.mainConversation?.id {
+                store.selectedConversationId = mainId
+            }
+        }
+        if case .sideChat(let splitId) = rightPanelMode, splitId == id {
+            withAnimation(.easeOut(duration: 0.2)) {
+                rightPanelMode = nil
+            }
+        }
+        Task {
+            await store.settleSideChat(id)
+        }
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
+    }
+
+    func deleteSideChat(_ id: String) {
+        let previousDestination = destination
+        let previousRightPanel = rightPanelMode
+        if case .sideChat(let centerId) = destination, centerId == id {
+            destination = .mainChat
+            if let mainId = store.mainConversationId ?? store.mainConversation?.id {
+                store.selectedConversationId = mainId
+            }
+        }
+        if case .sideChat(let splitId) = rightPanelMode, splitId == id {
+            withAnimation(.easeOut(duration: 0.2)) {
+                rightPanelMode = nil
+            }
+        }
+        Task {
+            await store.deleteConversation(id)
+        }
+        syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
+    }
+
+    func undoLastSettleSideChat() {
+        Task {
+            await store.undoLastSettleSideChat()
+        }
+    }
+
+    func sendFromSideChatDraft(
+        inSplitPane: Bool,
+        parentMessageId: String?,
         text: String,
         attachments: [(filename: String, mimeType: String, data: Data)],
         model modelOverride: String?
     ) async {
         guard store.isConnected else { return }
-        guard let created = await store.createConversation(model: modelOverride) else {
+        guard let created = await store.createSideChat(
+            model: modelOverride,
+            parentMessageId: parentMessageId
+        ) else {
             return
+        }
+        if inSplitPane {
+            splitDraftModelOverride = nil
+            rightPanelMode = .sideChat(created.id)
+        } else {
+            draftModelOverride = nil
+            destination = .sideChat(created.id)
+            store.selectedConversationId = created.id
         }
         await store.sendMessage(
             conversationId: created.id,
@@ -242,17 +474,51 @@ final class SkyDesktopModel: ObservableObject {
         )
     }
 
-    func createNewConversation() {
-        guard store.isConnected else { return }
-        destination = .chat
-        Task {
-            _ = await store.createConversation()
-        }
-    }
-
     func handleForegroundWakeup() {
         Task {
             await store.handleForegroundWakeup()
+        }
+    }
+
+    private func sideChatId(for targetDestination: DesktopDestination) -> String? {
+        if case .sideChat(let id) = targetDestination {
+            return id
+        }
+        return nil
+    }
+
+    private func sideChatId(for targetPanel: DesktopRightPanelMode?) -> String? {
+        if case .sideChat(let id) = targetPanel {
+            return id
+        }
+        return nil
+    }
+
+    private func syncSubscriptions(
+        previousDestination: DesktopDestination,
+        previousRightPanel: DesktopRightPanelMode?
+    ) {
+        var previousIds = Set<String>()
+        if let id = sideChatId(for: previousDestination) {
+            previousIds.insert(id)
+        }
+        if let id = sideChatId(for: previousRightPanel) {
+            previousIds.insert(id)
+        }
+
+        var currentIds = Set<String>()
+        if let id = sideChatId(for: destination) {
+            currentIds.insert(id)
+        }
+        if let id = sideChatId(for: rightPanelMode) {
+            currentIds.insert(id)
+        }
+
+        let removed = previousIds.subtracting(currentIds)
+        for id in removed {
+            Task {
+                await store.unsubscribeSideChat(conversationId: id)
+            }
         }
     }
 
@@ -446,8 +712,8 @@ struct SkyApp: App {
         .defaultSize(width: 1180, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("새 대화") {
-                    desktopModel.startFreshThreadLanding()
+                Button("새 사이드챗") {
+                    desktopModel.openNewSideChatDraft()
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!desktopModel.isConnected)
@@ -458,16 +724,54 @@ struct SkyApp: App {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
+            CommandGroup(after: .undoRedo) {
+                Button("사이드챗 보관 되돌리기") {
+                    desktopModel.undoLastSettleSideChat()
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!desktopModel.hasUndoableSettle)
+            }
             CommandGroup(after: .sidebar) {
                 Button("사이드바 토글") {
                     desktopModel.toggleSidebar()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
-                Button("대화 검색") {
-                    desktopModel.focusSearch()
+                Button("빠른 사이드챗 스플릿") {
+                    desktopModel.toggleQuickSideChatSplit()
                 }
-                .keyboardShortcut("f", modifiers: .command)
+                .keyboardShortcut("j", modifiers: .command)
+                .disabled(!desktopModel.isConnected)
+
+                Button("인스펙터 토글") {
+                    desktopModel.toggleInspector()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!desktopModel.isConnected)
+
+                Button("통합 검색") {
+                    desktopModel.openSearchSheet()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(!desktopModel.isConnected)
+
+                Divider()
+
+                Button("메인 채팅") {
+                    desktopModel.openMainChat()
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("기억") {
+                    desktopModel.openMemory()
+                }
+                .keyboardShortcut("2", modifiers: .command)
+                .disabled(!desktopModel.isConnected)
+
+                Button("예약 · 루틴") {
+                    desktopModel.openRoutines()
+                }
+                .keyboardShortcut("3", modifiers: .command)
                 .disabled(!desktopModel.isConnected)
             }
         }

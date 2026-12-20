@@ -17,45 +17,109 @@ struct ContentView: View {
                 }
             }
 
-            if let error = store.lastError, !error.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(SkyPalette.statusRed)
-                    Text(error)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(SkyPalette.primaryInk)
-                        .lineLimit(2)
-                    Button {
-                        store.lastError = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(SkyPalette.secondaryInk)
-                    }
-                    .buttonStyle(.plain)
+            VStack(alignment: .trailing, spacing: 8) {
+                if store.lastSettledSideChat != nil {
+                    settleUndoToast
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(SkyPalette.cardBackground)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.08), radius: 12, y: 4)
-                .padding(20)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                if let error = store.lastError, !error.isEmpty {
+                    errorToast(error)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .padding(20)
+            .animation(.easeOut(duration: 0.2), value: store.lastSettledSideChat?.id)
+            .animation(.easeOut(duration: 0.2), value: store.lastError)
         }
         .sheet(isPresented: $model.isShowingAddHostSheet) {
             AddRemoteHostSheet(model: model, store: store)
         }
+        .sheet(isPresented: $model.isShowingSearchSheet) {
+            DesktopSearchSheet(model: model, store: store)
+        }
+        .task(id: store.lastSettledSideChat?.id) {
+            guard let settledId = store.lastSettledSideChat?.id else { return }
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            if store.lastSettledSideChat?.id == settledId {
+                store.dismissLastSettledSideChat()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.handleForegroundWakeup()
         }
+    }
+
+    private var settleUndoToast: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "archivebox")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(SkyPalette.secondaryInk)
+
+            Text("사이드챗을 보관했습니다")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(SkyPalette.primaryInk)
+
+            Button("되돌리기") {
+                model.undoLastSettleSideChat()
+            }
+            .buttonStyle(SkyPillButtonStyle(prominent: true))
+
+            Button {
+                store.dismissLastSettledSideChat()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(SkyPalette.secondaryInk)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help("닫기")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(SkyPalette.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 12, y: 4)
+    }
+
+    private func errorToast(_ error: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12.5))
+                .foregroundStyle(SkyPalette.statusRed)
+            Text(error)
+                .font(.system(size: 12.5))
+                .foregroundStyle(SkyPalette.primaryInk)
+                .lineLimit(2)
+            Button {
+                store.lastError = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(SkyPalette.secondaryInk)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(SkyPalette.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 12, y: 4)
     }
 
     private var shouldShowRemotePairing: Bool {
@@ -76,6 +140,10 @@ struct ContentView: View {
             return false
         }
         return true
+    }
+
+    private var canShowRightPanel: Bool {
+        model.rightPanelMode != nil && !model.isInSettings && store.isConnected
     }
 
     private var onboardingView: some View {
@@ -122,22 +190,76 @@ struct ContentView: View {
     }
 
     private var workspaceShell: some View {
-        HStack(spacing: 0) {
-            if model.isSidebarVisible {
-                DesktopSidebarView(
-                    model: model,
-                    store: store,
-                    hostModel: hostModel
-                )
-                .transition(.move(edge: .leading))
+        GeometryReader { geometry in
+            let isInlineRightPanel = geometry.size.width >= 980
+            let inlinePanelWidth: CGFloat = geometry.size.width >= 1120 ? 400 : 356
+            let overlayPanelWidth: CGFloat = min(400, max(320, geometry.size.width - 72))
 
-                Rectangle()
-                    .fill(SkyPalette.hairline)
-                    .frame(width: 1)
-            }
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    if model.isSidebarVisible {
+                        DesktopSidebarView(
+                            model: model,
+                            store: store,
+                            hostModel: hostModel
+                        )
+                        .transition(.move(edge: .leading))
 
-            detailCanvas
+                        Rectangle()
+                            .fill(SkyPalette.hairline)
+                            .frame(width: 1)
+                    }
+
+                    detailCanvas
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if isInlineRightPanel, canShowRightPanel, let mode = model.rightPanelMode {
+                        Rectangle()
+                            .fill(SkyPalette.hairline)
+                            .frame(width: 1)
+
+                        DesktopRightPanelView(
+                            model: model,
+                            store: store,
+                            hostModel: hostModel,
+                            mode: mode
+                        )
+                        .frame(width: inlinePanelWidth)
+                        .frame(maxHeight: .infinity)
+                        .transition(.move(edge: .trailing))
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if !isInlineRightPanel, canShowRightPanel, let mode = model.rightPanelMode {
+                    Color.black.opacity(0.22)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            model.closeRightPanel()
+                        }
+                        .transition(.opacity)
+
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(SkyPalette.hairline)
+                            .frame(width: 1)
+
+                        DesktopRightPanelView(
+                            model: model,
+                            store: store,
+                            hostModel: hostModel,
+                            mode: mode
+                        )
+                    }
+                    .frame(width: overlayPanelWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(SkyPalette.canvasBackground)
+                    .shadow(color: Color.black.opacity(0.18), radius: 22, x: -4)
+                    .transition(.move(edge: .trailing))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: model.rightPanelMode)
+            .animation(.easeOut(duration: 0.2), value: isInlineRightPanel)
         }
         .ignoresSafeArea(edges: .top)
     }
@@ -152,18 +274,61 @@ struct ContentView: View {
                 hostModel: hostModel,
                 section: section
             )
-        case .chat:
+        default:
             if model.role == .remote && shouldShowRemotePairing {
                 remotePairingCanvas
             } else if model.role == .host && shouldShowHostStartup {
                 localHostStartupCanvas
             } else {
-                DesktopChatView(
-                    model: model,
-                    store: store,
-                    hostModel: hostModel
-                )
+                connectedWorkspaceCanvas
             }
+        }
+    }
+
+    @ViewBuilder
+    private var connectedWorkspaceCanvas: some View {
+        switch model.destination {
+        case .mainChat:
+            DesktopChatView(
+                model: model,
+                store: store,
+                hostModel: hostModel,
+                target: .main
+            )
+        case .sideChat(let id):
+            DesktopChatView(
+                model: model,
+                store: store,
+                hostModel: hostModel,
+                target: .sideChat(id)
+            )
+        case .sideChatDraft(let parentMessageId, let parentPreview):
+            DesktopChatView(
+                model: model,
+                store: store,
+                hostModel: hostModel,
+                target: .sideChatDraft(
+                    parentMessageId: parentMessageId,
+                    parentPreview: parentPreview
+                )
+            )
+        case .memory:
+            DesktopMemoryView(
+                model: model,
+                store: store
+            )
+        case .routines:
+            DesktopRoutinesView(
+                model: model,
+                store: store
+            )
+        case .settings(let section):
+            DesktopSettingsView(
+                model: model,
+                store: store,
+                hostModel: hostModel,
+                section: section
+            )
         }
     }
 

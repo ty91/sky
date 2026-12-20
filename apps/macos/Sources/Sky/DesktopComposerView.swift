@@ -19,6 +19,7 @@ struct DesktopComposerView: View {
     @Binding var pendingAttachments: [ComposerPendingAttachment]
     var editingAttachments: [ConversationAttachment] = []
     var isEditingQueuedMessage: Bool = false
+    var isCompact: Bool = false
     var focusNonce: Int = 0
     let activeModel: String?
     let isRunning: Bool
@@ -282,7 +283,9 @@ struct DesktopComposerView: View {
                 return true
             }
 
-            composerContextStrip
+            if !isCompact {
+                composerContextStrip
+            }
         }
         .fileImporter(
             isPresented: $isShowingFileImporter,

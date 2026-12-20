@@ -141,6 +141,7 @@ struct SkyStatusDot: View {
 
 struct SkyFloatingCircleButton: View {
     let systemImage: String
+    var isActive: Bool = false
     var helpText: String? = nil
     var disabled: Bool = false
     let action: () -> Void
@@ -150,15 +151,23 @@ struct SkyFloatingCircleButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(SkyPalette.primaryInk.opacity(disabled ? 0.35 : 0.85))
+                .foregroundStyle(
+                    disabled
+                        ? SkyPalette.primaryInk.opacity(0.35)
+                        : (isActive ? SkyPalette.primaryButtonForeground : SkyPalette.primaryInk.opacity(0.85))
+                )
                 .frame(width: 34, height: 34)
                 .background(
                     Circle()
-                        .fill(isHovering ? SkyPalette.sidebarSelection : SkyPalette.floatingControlFill)
+                        .fill(
+                            isActive
+                                ? SkyPalette.primaryButtonFill
+                                : (isHovering ? SkyPalette.sidebarSelection : SkyPalette.floatingControlFill)
+                        )
                 )
                 .overlay(
                     Circle()
-                        .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
+                        .strokeBorder(isActive ? Color.clear : SkyPalette.cardBorder, lineWidth: 1)
                 )
                 .shadow(color: Color.black.opacity(0.04), radius: 4, y: 1)
         }
@@ -346,6 +355,31 @@ enum SkyFormatters {
         return formatter.string(from: date)
     }
 
+    static func relativeTimestamp(fromMillis millis: Double?) -> String? {
+        guard let millis, millis > 0 else { return nil }
+        return relativeTimestamp(fromMillis: Int64(millis))
+    }
+
+    static func tokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
+    static func byteSize(_ bytes: Int64) -> String {
+        if bytes >= 1_048_576 {
+            return String(format: "%.1f MB", Double(bytes) / 1_048_576.0)
+        }
+        if bytes >= 1_024 {
+            return String(format: "%.1f KB", Double(bytes) / 1_024.0)
+        }
+        return "\(bytes) B"
+    }
+
     static func chatTimestampDivider(fromMillis millis: Int64) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
         let calendar = Calendar.current
@@ -368,5 +402,160 @@ enum SkyFormatters {
             dateFormatter.dateFormat = "yyyy년 M월 d일 a h:mm"
         }
         return dateFormatter.string(from: date)
+    }
+}
+
+private enum MarkdownSegment: Identifiable {
+    case text(id: Int, content: String)
+    case code(id: Int, language: String, content: String)
+
+    var id: Int {
+        switch self {
+        case .text(let id, _), .code(let id, _, _):
+            return id
+        }
+    }
+}
+
+struct SkyMarkdownContentView: View {
+    let source: String
+
+    private var segments: [MarkdownSegment] {
+        var result: [MarkdownSegment] = []
+        let lines = source.components(separatedBy: "\n")
+        var textBuffer: [String] = []
+        var codeBuffer: [String] = []
+        var inCodeBlock = false
+        var codeLanguage = ""
+        var nextId = 0
+
+        for line in lines {
+            if line.hasPrefix("```") {
+                if inCodeBlock {
+                    result.append(
+                        .code(
+                            id: nextId,
+                            language: codeLanguage,
+                            content: codeBuffer.joined(separator: "\n")
+                        )
+                    )
+                    nextId += 1
+                    codeBuffer = []
+                    codeLanguage = ""
+                    inCodeBlock = false
+                } else {
+                    let joinedText = textBuffer.joined(separator: "\n").trimmingCharacters(in: .newlines)
+                    if !joinedText.isEmpty {
+                        result.append(.text(id: nextId, content: joinedText))
+                        nextId += 1
+                    }
+                    textBuffer = []
+                    codeLanguage = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                    inCodeBlock = true
+                }
+            } else if inCodeBlock {
+                codeBuffer.append(line)
+            } else {
+                textBuffer.append(line)
+            }
+        }
+
+        if inCodeBlock {
+            result.append(
+                .code(
+                    id: nextId,
+                    language: codeLanguage,
+                    content: codeBuffer.joined(separator: "\n")
+                )
+            )
+        } else {
+            let joinedText = textBuffer.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if !joinedText.isEmpty {
+                result.append(.text(id: nextId, content: joinedText))
+            }
+        }
+
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(segments) { segment in
+                switch segment {
+                case .text(_, let content):
+                    renderedInlineText(content)
+                        .font(.system(size: 14))
+                        .lineSpacing(4)
+                        .foregroundStyle(SkyPalette.primaryInk)
+                        .textSelection(.enabled)
+                case .code(_, let language, let content):
+                    SkyCodeBlockCard(language: language, code: content)
+                }
+            }
+        }
+    }
+
+    private func renderedInlineText(_ value: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: value,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return Text(attributed)
+        }
+        return Text(value)
+    }
+}
+
+private struct SkyCodeBlockCard: View {
+    let language: String
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(SkyPalette.secondaryInk)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(copied ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+
+            Rectangle()
+                .fill(SkyPalette.hairline)
+                .frame(height: 1)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(SkyPalette.primaryInk)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(SkyPalette.codeBlockBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
+        )
     }
 }
