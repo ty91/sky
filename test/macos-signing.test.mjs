@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assertCodeInventory, assertSignatureDetails, inventoryCode, requireAccepted } from '../scripts/release-macos.mjs';
+import { assertCodeInventory, assertSignatureDetails, extractOnePasswordField, inventoryCode, requireAccepted } from '../scripts/release-macos.mjs';
 
 test('signing inventory rejects omitted, unexpected and symlinked executable code', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sky-signing-'));
@@ -38,4 +38,16 @@ test('only an accepted notarization can produce a distribution', () => {
   for (const status of ['Invalid', 'Rejected', 'In Progress', undefined]) {
     assert.throws(() => requireAccepted({ id: 'request', status }), /inspect notary-log/);
   }
+});
+
+test('extractOnePasswordField resolves exact label and rejects missing or empty values', () => {
+  const item = {
+    fields: [
+      { label: 'p12 password', value: 'pw-value' },
+      { label: 'empty field', value: '' },
+    ],
+  };
+  assert.equal(extractOnePasswordField(item, 'p12 password'), 'pw-value');
+  assert.throws(() => extractOnePasswordField(item, 'empty field'), /Missing 1Password field/);
+  assert.throws(() => extractOnePasswordField(item, 'missing'), /Missing 1Password field/);
 });

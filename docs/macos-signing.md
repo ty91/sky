@@ -2,7 +2,7 @@
 
 [README](../README.md) · [배포](releasing.md)
 
-Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·공증한다. `mini`의 기존 서명 환경은 수동 배포와 복구용으로 유지한다. 설치 대상 Mac에는 서명용 개인 키를 배포하지 않는다. 자동 업데이트는 범위 밖이다.
+Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·공증한다. 로컬 수동 서명·배포에서도 상시 서명용 Keychain을 유지하지 않고, 실행 시마다 난수 암호의 임시 Keychain을 생성해 작업 직후 삭제한다. 설치 대상 Mac에는 서명용 개인 키를 상시 보관하지 않는다. 자동 업데이트는 범위 밖이다.
 
 ## GitHub Actions 배포 인증
 
@@ -28,12 +28,12 @@ Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·�
 | --- | --- |
 | 개발자 팀 | Studio Jakdo |
 | Team ID | `RY355N72WN` |
-| 서명 환경 | GitHub-hosted macOS arm64 / 수동 복구용 `mini` |
+| 서명 환경 | GitHub-hosted macOS arm64 / 로컬 1Password 기반 임시 Keychain |
 | 인증서 | `Developer ID Application: Studio Jakdo (RY355N72WN)` |
 | 인증서 종류 | Developer ID Application, G2 중간 인증 기관 |
 | 인증서 SHA-1 식별자 | `DA0731BD463A75EEA2D0B4876C053E917F3434F1` |
 | 인증서 만료 | 2031-09-17 00:00 UTC |
-| 전용 Keychain | 로그인 사용자의 `Library/Keychains/sky-signing.keychain-db` |
+| 서명 Keychain | 작업별 임시 Keychain (`SKY_SIGNING_KEYCHAIN` 미지정 시 자동 생성·삭제) |
 | 공증 인증 | App Store Connect 팀 API 키, Developer 권한 |
 | API 키 이름 | `Sky Notarization mini` |
 | API Key ID | `4C3845KB23` |
@@ -44,78 +44,26 @@ Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·�
 
 ## 서명 세션
 
-전용 Keychain은 기존 사용자 검색 목록에 추가되어 있으며 기본 login Keychain을 대체하지 않는다. 잠자기 및 1시간 유휴 시 잠기도록 구성했다. SSH 작업에서는 같은 연결 안에서 Keychain을 잠금 해제한 뒤 서명·공증 작업을 실행하고, 끝나면 다시 잠근다. 별도 SSH 연결에서 앞선 잠금 해제 상태를 가정하지 않는다.
+로컬에서 `SKY_SIGNING_KEYCHAIN`을 지정하지 않고 `scripts/release-macos.mjs`의 `sign`, `notarize`, `release`를 실행하면 스크립트가 권한 `0700`인 임시 디렉터리에 난수 암호의 임시 Keychain을 생성한다. 필요한 자격 증명만 1Password `agents` vault에서 읽어 임시 Keychain에 가져온 뒤 임시 `.p12`/`.p8` 파일을 즉시 삭제하고, 서명·공증이 끝나면 성공·실패와 무관하게 `security delete-keychain`과 임시 디렉터리 삭제를 수행한다.
 
-Keychain 암호는 아래 1Password 항목의 정확한 필드에서 읽어 프로세스 메모리로 전달한다. 셸 tracing, 명령 기록, 전체 환경 출력, 비밀 값이 포함된 오류 출력은 사용하지 않는다. `security`에 전달할 암호를 저장소나 상시 평문 파일에 보관하지 않는다.
+- 사용자 기본 Keychain 검색 목록(`login.keychain-db`)은 수정하지 않으며, 상시 잠긴 서명용 Keychain을 검색 목록에 추가하지 않는다.
+- 셸 tracing, 명령 기록, 전체 환경 출력, 비밀 값이 포함된 오류 출력은 사용하지 않는다.
+- Developer ID G2 중간 인증서는 시스템/로그인 Keychain에 공개 인증서로 설치되어 있어야 체인 검증이 통과한다.
+- CI나 별도 준비된 Keychain을 직접 사용할 때는 `SKY_SIGNING_KEYCHAIN` 환경 변수로 경로를 지정한다. 이 경우 스크립트는 1Password를 조회하거나 Keychain을 생성·삭제하지 않는다.
 
-잠금 해제한 세션에서 정체성을 확인한다.
+## 보관과 자격 증명
 
-```sh
-security find-identity -v -p codesigning "$HOME/Library/Keychains/sky-signing.keychain-db"
-```
-
-목록에 위 SHA-1과 인증서 이름이 유효한 정체성으로 표시되어야 한다. 공개 인증서만 설치한 상태로는 서명할 수 없으며 연결된 개인 키가 필요하다. Developer ID G2 중간 인증서도 전용 Keychain에 설치되어 있다.
-
-테스트용 Mach-O 복사본에 대한 서명·검증은 다음 형태로 수행한다. `SIGNING_TEST_FILE`은 배포 앱이 아닌 테스트 파일 경로다.
-
-```sh
-codesign --force \
-  --sign DA0731BD463A75EEA2D0B4876C053E917F3434F1 \
-  --keychain "$HOME/Library/Keychains/sky-signing.keychain-db" \
-  --options runtime --timestamp "$SIGNING_TEST_FILE"
-codesign --verify --strict --verbose=2 "$SIGNING_TEST_FILE"
-codesign -dv --verbose=4 "$SIGNING_TEST_FILE"
-```
-
-인증서가 보여도 `errSecInternalComponent`가 발생하면 해당 SSH 세션의 Keychain 잠금부터 확인한다. `0 valid identities`이면 개인 키 연결, 만료, 중간 인증서와 사용자 Keychain 검색 목록을 확인한다. 신뢰 설정을 강제로 변경하거나 모든 프로그램에 개인 키 접근을 허용해서 우회하지 않는다.
-
-## 공증 인증 확인
-
-`sky-notary`는 API 개인 키를 전용 Keychain에 저장한 프로필이다. 일회성 다운로드한 `.p8` 파일이 없어도 다음 명령으로 인증할 수 있다.
-
-```sh
-xcrun notarytool history \
-  --keychain-profile sky-notary \
-  --keychain "$HOME/Library/Keychains/sky-signing.keychain-db" \
-  --output-format json
-security lock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"
-```
-
-제출 이력이 없는 빈 목록도 인증 성공이다. 이 확인은 실제 앱의 공증 승인이나 Gatekeeper 통과를 의미하지 않는다. 아래 배포 절차에서 실제 앱의 제출 결과와 stapling을 검증한다.
-
-## 보관과 복구
-
-일상 사용본은 mini의 전용 Keychain, 복구 원본은 1Password `agents` vault에 보관한다. Keychain 암호와 백업 암호는 서로 다른 난수 값이다.
+서명 인증서와 공증 키 원본은 1Password `agents` vault에 보관한다. 로컬 스크립트는 `OP_LOAD_DESKTOP_APP_SETTINGS=false`, `OP_BIOMETRIC_UNLOCK_ENABLED=false` 환경과 non-interactive stdin으로 service account 경로만 사용해 정확한 필드 `label`에서 값을 추출한다.
 
 | 1Password 항목 | 필드 | 용도 |
 | --- | --- | --- |
 | `Sky Developer ID Application (mini)` | `certificate p12 base64` | 인증서와 개인 키를 포함한 암호화 PKCS#12 |
 | 같은 항목 | `p12 password` | PKCS#12 복호화 암호 |
-| 같은 항목 | `keychain password` | 전용 Keychain 잠금 해제 |
-| 같은 항목 | `team id`, `certificate sha1` | 복원 결과 식별 |
+| 같은 항목 | `team id`, `certificate sha1` | 인증서 식별 |
 | `Sky Notarization (mini)` | `private key` | API 개인 키 PEM |
 | 같은 항목 | `key id`, `issuer id`, `keychain profile` | 공증 인증 설정 |
 
-1Password CLI는 service account로 `agents`에 접근한다. `OP_LOAD_DESKTOP_APP_SETTINGS=false`와 `OP_BIOMETRIC_UNLOCK_ENABLED=false`를 함께 적용하고 터미널 대화형 stdin을 사용하지 않는다. 비밀 필드는 항목 JSON에서 정확한 `label`로 추출하며 출력하지 않는다. 단일 `--field` 조회에 의존하지 않는다.
-
-복구는 지정한 서명 Mac에서만 수행한다.
-
-1. 기존 Keychain을 덮어쓰지 않고 복구 대상과 사용자 계정을 확인한다. 기존 Keychain이 남아 있으면 백업의 암호로 잠금 해제부터 시도한다.
-2. Keychain을 새로 만드는 경우 별도 난수 암호를 정하고 1Password의 `keychain password`를 갱신한다. 잠자기·유휴 잠금 설정을 유지하고 사용자 검색 목록에 추가하되 기본 Keychain과 기존 검색 목록을 보존한다.
-3. `certificate p12 base64`를 권한 `0700`인 임시 디렉터리의 `0600` 파일로 복원한다. `p12 password`로 전용 Keychain에 가져오고 `/usr/bin/codesign` 접근만 지정한다. 전용 Keychain의 서명 키에 필요한 Apple 도구 partition ACL을 적용한다. 모든 앱을 허용하는 `security import -A`는 사용하지 않는다.
-4. Apple 공식 배포처의 Developer ID G2 중간 인증서를 설치하고 SHA-1, 팀, 유효기간을 대조한다. 테스트 파일 서명과 검증까지 확인한다.
-5. API `private key`를 같은 방식으로 임시 `.p8` 파일에 복원한다. 아래 명령으로 검증하며 프로필을 재생성한다. `NOTARY_KEY_FILE`은 이 임시 파일 경로다.
-
-```sh
-xcrun notarytool store-credentials sky-notary \
-  --key "$NOTARY_KEY_FILE" \
-  --key-id 4C3845KB23 \
-  --issuer 1ada73ce-7b1a-49c0-98d6-d9560ad2a796 \
-  --keychain "$HOME/Library/Keychains/sky-signing.keychain-db" \
-  --validate
-```
-
-6. 임시 개인 키·PKCS#12·암호 파일을 제거한 후 프로필만으로 `notarytool history`가 성공하는지 확인한다. Keychain을 잠근다. 설치용 Mac이나 개발 노트북에 복구용 키를 상시 복제하지 않는다.
+항목 이름이나 vault를 바꾸어야 할 때는 `SKY_OP_VAULT`, `SKY_OP_SIGNING_ITEM`, `SKY_OP_NOTARY_ITEM`, `SKY_NOTARY_PROFILE` 환경 변수로 재정의할 수 있다. 단일 `--field` 조회에 의존하지 않고 항목 JSON에서 정확한 `label`로 필드를 선택한다.
 
 ## 교체와 유출 대응
 
@@ -133,15 +81,21 @@ xcrun notarytool store-credentials sky-notary \
 
 ## 로컬 배포 빌드
 
-[macOS 앱 가이드](macos.md)의 고정 도구와 의존성을 설치하고 전용 Keychain을 잠금 해제한 동일 세션에서 저장소 루트의 명령을 실행한다. Keychain 암호는 위의 1Password 항목에서 읽어 메모리로만 전달한다. 대화형 작업에서는 `security unlock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"`의 암호 입력을 사용할 수 있다. 작업 성공·실패 모두 마지막에 Keychain을 다시 잠근다.
+[macOS 앱 가이드](macos.md)의 고정 도구와 의존성을 설치한 뒤 저장소 루트에서 실행한다. `SKY_SIGNING_KEYCHAIN`을 지정하지 않으면 1Password `agents` vault에서 인증서·공증 키를 읽어 임시 Keychain을 만들고 종료 시 자동으로 삭제한다.
 
 ```sh
 pnpm install --frozen-lockfile
 node scripts/release-macos.mjs release
-security lock-keychain "$HOME/Library/Keychains/sky-signing.keychain-db"
 ```
 
-`release`는 `node scripts/build-macos.mjs --no-sign`으로 서명 전 번들을 조립한 뒤 Developer ID 정체성과 Hardened Runtime으로 서명하고 전용 Keychain의 `sky-notary` 프로필로 공증한다. 기본 `pnpm build:macos`는 인증서 없는 ad-hoc 개발 빌드다. Keychain은 사용자 검색 목록에 있어야 하며, 다른 Keychain 경로나 공증 프로필은 `SKY_SIGNING_KEYCHAIN`과 `SKY_NOTARY_PROFILE`로 지정한다.
+로컬 재설치용으로 서명만 필요한 경우에는 아래 순서로 실행한다.
+
+```sh
+node scripts/build-macos.mjs --no-sign
+node scripts/release-macos.mjs sign dist/macos/Sky.app
+```
+
+`release`는 `node scripts/build-macos.mjs --no-sign`으로 서명 전 번들을 조립한 뒤 Developer ID 정체성과 Hardened Runtime으로 서명하고 `sky-notary` 프로필로 공증한다. 기본 `pnpm build:macos`는 인증서 없는 ad-hoc 개발 빌드다. 미리 준비한 Keychain 경로나 다른 공증 프로필은 `SKY_SIGNING_KEYCHAIN`과 `SKY_NOTARY_PROFILE`로 지정한다.
 
 조립된 앱을 `dist/macos-release/<UTC 시각>/Sky.app`에 복사한 뒤 다음 순서로 처리한다.
 
