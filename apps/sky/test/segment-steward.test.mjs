@@ -483,6 +483,20 @@ test('evaluateSegmentRollover detects all 4 automatic triggers and ignores non-e
   assert.equal(
     evaluateSegmentRollover(
       { ...baseSegment, lastInputTokens: DEFAULT_STEWARD_THRESHOLDS.hardCapTokens },
+      baseTime + DEFAULT_STEWARD_THRESHOLDS.hardCapQuietMs - 1,
+    ),
+    null,
+  );
+  assert.equal(
+    evaluateSegmentRollover(
+      { ...baseSegment, lastInputTokens: DEFAULT_STEWARD_THRESHOLDS.hardCapTokens },
+      baseTime + DEFAULT_STEWARD_THRESHOLDS.hardCapQuietMs,
+    ),
+    'token_hard_cap',
+  );
+  assert.equal(
+    evaluateSegmentRollover(
+      { ...baseSegment, lastInputTokens: DEFAULT_STEWARD_THRESHOLDS.emergencyCapTokens },
       baseTime + 1_000,
     ),
     'token_hard_cap',
@@ -602,14 +616,23 @@ test('segmentSteward skips rollover while active turn runs, rolls over when idle
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
-    const skippedWhileActive = await service.segmentSteward.checkAndRolloverMain(fakeNow + 10_000);
+    const skippedWhileActive = await service.segmentSteward.checkAndRolloverMain(
+      fakeNow + DEFAULT_STEWARD_THRESHOLDS.hardCapQuietMs,
+    );
     assert.equal(skippedWhileActive.rolledOver, false);
 
     holdTurn = false;
     releaseTurn?.();
     await held.done;
 
-    const rolled = await service.segmentSteward.checkAndRolloverMain(fakeNow + 10_000);
+    const skippedDuringQuietGrace = await service.segmentSteward.checkAndRolloverMain(
+      fakeNow + 10_000,
+    );
+    assert.equal(skippedDuringQuietGrace.rolledOver, false);
+
+    const rolled = await service.segmentSteward.checkAndRolloverMain(
+      fakeNow + DEFAULT_STEWARD_THRESHOLDS.hardCapQuietMs,
+    );
     assert.equal(rolled.rolledOver, true);
     assert.equal(rolled.reason, 'token_hard_cap');
     assert.ok(rolled.handoffSummary?.includes('Handoff (token_hard_cap)'));
@@ -769,6 +792,215 @@ test('Side Chat boot envelope includes MEMORY.md and parent message context, omi
     assert.equal(seenPrompts.length, 2);
     assert.equal(seenPrompts[1].includes('<side-chat-boot>'), false);
     assert.ok(seenPrompts[1].endsWith('예시 하나 더 줘'));
+  } finally {
+    await manager.closeAll();
+    store.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('automatic rollover discards commit without aborting when a new turn starts during summarizeSegment', async () => {
+  const { rootDir, skyHome } = createTempEnv();
+  const store = openConversationStore(skyHome);
+  let fakeNow = Date.parse('2026-12-20T14:39:00Z');
+  let holdNewTurn = false;
+  let releaseNewTurn;
+  let newTurnStarted;
+  const newTurnStartedPromise = new Promise((resolve) => {
+    newTurnStarted = resolve;
+  });
+  let summarizeStarted;
+  const summarizeStartedPromise = new Promise((resolve) => {
+    summarizeStarted = resolve;
+  });
+  let releaseSummarize;
+  let summarizeCalls = 0;
+  let abortCalls = 0;
+
+  const manager = createConversationManager({
+    defaultCwd: skyHome.workspaceDir,
+    store,
+    createSession: createFakeSessionFactory(
+      async (text, emit) => {
+        if (holdNewTurn) {
+          newTurnStarted();
+          await new Promise((resolve) => {
+            releaseNewTurn = resolve;
+          });
+        }
+        const userLine = text.split('\n\n').at(-1) ?? '';
+        emit({ type: 'text_delta', delta: `reply:${userLine}` });
+        emit({ type: 'assistant_message', text: `reply:${userLine}` });
+        emit({
+          type: 'turn_end',
+          text: `reply:${userLine}`,
+          usage: {
+            inputTokens: 15_000,
+            outputTokens: 500,
+            cacheReadTokens: 100_000,
+            cacheWriteTokens: 0,
+          },
+        });
+      },
+      {
+        onAbort: () => {
+          abortCalls += 1;
+        },
+      },
+    ),
+  });
+
+  const service = createConversationService({
+    store,
+    conversationManager: manager,
+    skyHome,
+    workspace: skyHome.workspaceDir,
+    backendName: 'claude-agent-sdk',
+    now: () => fakeNow,
+    onBeforeSegmentRollover: async () => {
+      summarizeCalls += 1;
+      summarizeStarted();
+      await new Promise((resolve) => {
+        releaseSummarize = resolve;
+      });
+      return 'Summary produced during race';
+    },
+    agentConfigFactory: () => ({
+      name: 'main',
+      systemPrompt: 'layer0',
+      model: 'anthropic/claude-opus-4-7',
+      tools: ['Read'],
+    }),
+  });
+
+  try {
+    const main = service.getMainConversation();
+    const first = service.sendMessage({ conversationId: main.id, text: 'turn-1' });
+    await first.done;
+
+    const segBefore = service.getActiveSegment(main.id);
+    assert.ok(segBefore);
+
+    const rolloverCheckTime = fakeNow + DEFAULT_STEWARD_THRESHOLDS.hardCapQuietMs;
+    const rolloverPromise = service.segmentSteward.checkAndRolloverMain(rolloverCheckTime);
+    await summarizeStartedPromise;
+
+    const duplicateWhileInFlight = await service.segmentSteward.checkAndRolloverMain(
+      rolloverCheckTime + 1_000,
+    );
+    assert.equal(duplicateWhileInFlight.rolledOver, false);
+    assert.equal(summarizeCalls, 1);
+
+    holdNewTurn = true;
+    fakeNow = rolloverCheckTime + 1_500;
+    const concurrentTurn = service.sendMessage({ conversationId: main.id, text: 'turn-2' });
+    await newTurnStartedPromise;
+
+    releaseSummarize?.();
+    const rolloverResult = await rolloverPromise;
+    assert.equal(rolloverResult.rolledOver, false);
+    assert.equal(abortCalls, 0);
+
+    holdNewTurn = false;
+    releaseNewTurn?.();
+    const turnResult = await concurrentTurn.done;
+    assert.equal(turnResult.kind, 'ok');
+
+    const segAfter = service.getActiveSegment(main.id);
+    assert.ok(segAfter);
+    assert.equal(segAfter.id, segBefore.id);
+    assert.equal(segAfter.status, 'active');
+    assert.equal(segAfter.turnCount, 2);
+
+    const messages = service.listMessages(main.id).messages;
+    assert.equal(messages[messages.length - 1].status, 'completed');
+    assert.equal(messages[messages.length - 1].content, 'reply:turn-2');
+  } finally {
+    await manager.closeAll();
+    store.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('automatic rollover discards commit when a quick turn starts and finishes during summarizeSegment', async () => {
+  const { rootDir, skyHome } = createTempEnv();
+  const store = openConversationStore(skyHome);
+  let fakeNow = Date.parse('2026-12-20T14:39:00Z');
+  let summarizeStarted;
+  const summarizeStartedPromise = new Promise((resolve) => {
+    summarizeStarted = resolve;
+  });
+  let releaseSummarize;
+
+  const manager = createConversationManager({
+    defaultCwd: skyHome.workspaceDir,
+    store,
+    createSession: createFakeSessionFactory(async (text, emit) => {
+      const userLine = text.split('\n\n').at(-1) ?? '';
+      emit({ type: 'text_delta', delta: `reply:${userLine}` });
+      emit({ type: 'assistant_message', text: `reply:${userLine}` });
+      emit({
+        type: 'turn_end',
+        text: `reply:${userLine}`,
+        usage: {
+          inputTokens: 15_000,
+          outputTokens: 500,
+          cacheReadTokens: 100_000,
+          cacheWriteTokens: 0,
+        },
+      });
+    }),
+  });
+
+  const service = createConversationService({
+    store,
+    conversationManager: manager,
+    skyHome,
+    workspace: skyHome.workspaceDir,
+    backendName: 'claude-agent-sdk',
+    now: () => fakeNow,
+    onBeforeSegmentRollover: async () => {
+      summarizeStarted();
+      await new Promise((resolve) => {
+        releaseSummarize = resolve;
+      });
+      return 'Stale summary';
+    },
+    agentConfigFactory: () => ({
+      name: 'main',
+      systemPrompt: 'layer0',
+      model: 'anthropic/claude-opus-4-7',
+      tools: ['Read'],
+    }),
+  });
+
+  try {
+    const main = service.getMainConversation();
+    const first = service.sendMessage({ conversationId: main.id, text: 'turn-1' });
+    await first.done;
+
+    const segBefore = service.getActiveSegment(main.id);
+    assert.ok(segBefore);
+
+    const rolloverCheckTime = fakeNow + DEFAULT_STEWARD_THRESHOLDS.hardCapQuietMs;
+    const rolloverPromise = service.segmentSteward.checkAndRolloverMain(rolloverCheckTime);
+    await summarizeStartedPromise;
+
+    fakeNow = rolloverCheckTime + 1_000;
+    const quickTurn = service.sendMessage({ conversationId: main.id, text: 'quick-turn-2' });
+    const quickResult = await quickTurn.done;
+    assert.equal(quickResult.kind, 'ok');
+    assert.equal(service.getActiveTurn(main.id), undefined);
+
+    releaseSummarize?.();
+    const rolloverResult = await rolloverPromise;
+    assert.equal(rolloverResult.rolledOver, false);
+
+    const segAfter = service.getActiveSegment(main.id);
+    assert.ok(segAfter);
+    assert.equal(segAfter.id, segBefore.id);
+    assert.equal(segAfter.status, 'active');
+    assert.equal(segAfter.turnCount, 2);
   } finally {
     await manager.closeAll();
     store.close();

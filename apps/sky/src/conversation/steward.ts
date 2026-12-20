@@ -18,6 +18,8 @@ export type StewardThresholds = {
   idleTokenThreshold: number;
   idleTurnThreshold: number;
   hardCapTokens: number;
+  hardCapQuietMs: number;
+  emergencyCapTokens: number;
 };
 
 export const DEFAULT_STEWARD_THRESHOLDS: StewardThresholds = {
@@ -25,6 +27,8 @@ export const DEFAULT_STEWARD_THRESHOLDS: StewardThresholds = {
   idleTokenThreshold: 20_000,
   idleTurnThreshold: 12,
   hardCapTokens: 80_000,
+  hardCapQuietMs: 2 * 60 * 1000,
+  emergencyCapTokens: 160_000,
 };
 
 export type SegmentRolloverContext = {
@@ -71,16 +75,29 @@ export function evaluateSegmentRollover(
     ...DEFAULT_STEWARD_THRESHOLDS,
     ...thresholds,
   };
+  const effectiveEmergencyCapTokens = Math.max(
+    resolved.hardCapTokens,
+    resolved.emergencyCapTokens,
+  );
 
-  if (segment.lastInputTokens >= resolved.hardCapTokens) {
+  if (segment.lastInputTokens >= effectiveEmergencyCapTokens) {
     return 'token_hard_cap';
   }
 
   if (segment.lastTurnAt === undefined) {
+    if (segment.lastInputTokens >= resolved.hardCapTokens && resolved.hardCapQuietMs <= 0) {
+      return 'token_hard_cap';
+    }
     return null;
   }
 
-  if (nowMs - segment.lastTurnAt < resolved.idleMs) {
+  const quietMs = nowMs - segment.lastTurnAt;
+
+  if (segment.lastInputTokens >= resolved.hardCapTokens && quietMs >= resolved.hardCapQuietMs) {
+    return 'token_hard_cap';
+  }
+
+  if (quietMs < resolved.idleMs) {
     return null;
   }
 
@@ -156,6 +173,7 @@ export function createSegmentSteward(deps: SegmentStewardDeps): SegmentSteward {
     ...DEFAULT_STEWARD_THRESHOLDS,
     ...deps.thresholds,
   };
+  let automaticRolloverInFlight = false;
 
   function findActiveMainSegment(mainId: string): ConversationSegmentRecord | undefined {
     return (
@@ -165,21 +183,28 @@ export function createSegmentSteward(deps: SegmentStewardDeps): SegmentSteward {
     );
   }
 
-  async function rolloverMain(
-    reason: SegmentRolloverReason | string = 'manual',
+  function latestMessageSeq(conversationId: string, fallbackSeq: number): number {
+    return deps.store.listMessages(conversationId, { limit: 1 }).latestSeq ?? fallbackSeq;
+  }
+
+  async function executeRolloverMain(
+    reason: SegmentRolloverReason | string,
+    options: { abortOnConcurrentActivity: boolean },
   ): Promise<SegmentRolloverResult> {
     const main = deps.store.ensureMainConversation();
     const active = findActiveMainSegment(main.id);
 
     if (!active) {
+      if (options.abortOnConcurrentActivity) {
+        return { rolledOver: false, reason };
+      }
       await deps.conversationManager.purge(main.id);
       deps.publishConversationUpserted(main.id);
       return { rolledOver: false, reason };
     }
 
-    const latestSeq =
-      deps.store.listMessages(main.id, { limit: 1 }).latestSeq ?? active.endSeq ?? active.startSeq;
-    const endSeq = Math.max(active.startSeq, latestSeq);
+    const snapshotLatestSeq = latestMessageSeq(main.id, active.endSeq ?? active.startSeq);
+    const endSeq = Math.max(active.startSeq, snapshotLatestSeq);
     const segmentMessages = collectSegmentMessages(deps.store, main.id, active.startSeq, endSeq);
 
     let summarized: string | undefined;
@@ -192,6 +217,27 @@ export function createSegmentSteward(deps: SegmentStewardDeps): SegmentSteward {
       });
       if (candidate && candidate.trim().length > 0) {
         summarized = truncateText(candidate.trim(), MAX_HANDOFF_CHARS);
+      }
+    }
+
+    if (options.abortOnConcurrentActivity) {
+      if (deps.hasActiveTurn(main.id)) {
+        return { rolledOver: false };
+      }
+      const currentActive = findActiveMainSegment(main.id);
+      if (!currentActive || currentActive.id !== active.id) {
+        return { rolledOver: false };
+      }
+      const currentLatestSeq = latestMessageSeq(
+        main.id,
+        currentActive.endSeq ?? currentActive.startSeq,
+      );
+      if (
+        currentLatestSeq !== snapshotLatestSeq ||
+        currentActive.turnCount !== active.turnCount ||
+        currentActive.lastTurnAt !== active.lastTurnAt
+      ) {
+        return { rolledOver: false };
       }
     }
 
@@ -216,7 +262,17 @@ export function createSegmentSteward(deps: SegmentStewardDeps): SegmentSteward {
     };
   }
 
+  async function rolloverMain(
+    reason: SegmentRolloverReason | string = 'manual',
+  ): Promise<SegmentRolloverResult> {
+    return executeRolloverMain(reason, { abortOnConcurrentActivity: false });
+  }
+
   async function checkAndRolloverMain(nowMs?: number): Promise<SegmentRolloverResult> {
+    if (automaticRolloverInFlight) {
+      return { rolledOver: false };
+    }
+
     const currentNow = nowMs ?? now();
     const main = deps.store.ensureMainConversation();
     if (deps.hasActiveTurn(main.id)) {
@@ -233,7 +289,12 @@ export function createSegmentSteward(deps: SegmentStewardDeps): SegmentSteward {
       return { rolledOver: false };
     }
 
-    return rolloverMain(reason);
+    automaticRolloverInFlight = true;
+    try {
+      return await executeRolloverMain(reason, { abortOnConcurrentActivity: true });
+    } finally {
+      automaticRolloverInFlight = false;
+    }
   }
 
   return {
