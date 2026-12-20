@@ -823,6 +823,9 @@ type StoreStatements = {
   getMessageById: StatementSync;
   getMessageByCommandId: StatementSync;
   getMessageByExternalId: StatementSync;
+  getMessagesBeforeSeq: StatementSync;
+  getMessageAtSeq: StatementSync;
+  getMessagesAfterSeq: StatementSync;
   insertMessage: StatementSync;
   updateMessage: StatementSync;
   updateImportedMessage: StatementSync;
@@ -1059,6 +1062,15 @@ export function openConversationStore(
     ),
     getMessageByExternalId: db.prepare(
       'SELECT * FROM conversation_messages WHERE conversation_id = ? AND external_id = ?',
+    ),
+    getMessagesBeforeSeq: db.prepare(
+      'SELECT * FROM conversation_messages WHERE conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
+    ),
+    getMessageAtSeq: db.prepare(
+      'SELECT * FROM conversation_messages WHERE conversation_id = ? AND seq = ? LIMIT 1',
+    ),
+    getMessagesAfterSeq: db.prepare(
+      'SELECT * FROM conversation_messages WHERE conversation_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
     ),
     insertMessage: db.prepare(`
       INSERT INTO conversation_messages
@@ -1488,6 +1500,11 @@ export function openConversationStore(
       return messageFromRow(updated);
     },
 
+    getMessageById(id: string): ChatMessageRecord | undefined {
+      const row = statements.getMessageById.get(id) as MessageRow | undefined;
+      return row ? messageFromRow(row) : undefined;
+    },
+
     getMessageByCommandId(conversationId: string, commandId: string): ChatMessageRecord | undefined {
       const row = statements.getMessageByCommandId.get(conversationId, commandId) as
         | MessageRow
@@ -1537,6 +1554,33 @@ export function openConversationStore(
         oldestSeq: messages[0]?.seq ?? null,
         latestSeq: messages[messages.length - 1]?.seq ?? null,
       };
+    },
+
+    getMessageWindow(
+      conversationId: string,
+      aroundSeq: number,
+      before = 5,
+      after = 5,
+    ): ChatMessageRecord[] {
+      const safeBefore = Math.max(0, Math.floor(before));
+      const safeAfter = Math.max(0, Math.floor(after));
+      const prevRows =
+        safeBefore > 0
+          ? (statements.getMessagesBeforeSeq.all(
+              conversationId,
+              aroundSeq,
+              safeBefore,
+            ) as MessageRow[]).reverse()
+          : [];
+      const centerRow = statements.getMessageAtSeq.get(conversationId, aroundSeq) as
+        | MessageRow
+        | undefined;
+      const nextRows =
+        safeAfter > 0
+          ? (statements.getMessagesAfterSeq.all(conversationId, aroundSeq, safeAfter) as MessageRow[])
+          : [];
+      const combined = [...prevRows, ...(centerRow ? [centerRow] : []), ...nextRows];
+      return combined.map(messageFromRow);
     },
 
     listMessagesForMemory(listOptions: ListMessagesForMemoryOptions = {}): ChatMessageRecord[] {
@@ -2284,6 +2328,11 @@ export function createInMemoryConversationStore(
       return { ...message };
     },
 
+    getMessageById(id) {
+      const found = messages.find((msg) => msg.id === id);
+      return found ? { ...found } : undefined;
+    },
+
     getMessageByCommandId(conversationId, commandId) {
       const found = messages.find(
         (msg) => msg.conversationId === conversationId && msg.commandId === commandId,
@@ -2317,6 +2366,24 @@ export function createInMemoryConversationStore(
         oldestSeq: page[0]?.seq ?? null,
         latestSeq: page[page.length - 1]?.seq ?? null,
       };
+    },
+
+    getMessageWindow(conversationId, aroundSeq, before = 5, after = 5) {
+      const safeBefore = Math.max(0, Math.floor(before));
+      const safeAfter = Math.max(0, Math.floor(after));
+      const convMessages = messages
+        .filter((msg) => msg.conversationId === conversationId)
+        .sort((a, b) => a.seq - b.seq);
+      const prev =
+        safeBefore > 0
+          ? convMessages.filter((msg) => msg.seq < aroundSeq).slice(-safeBefore)
+          : [];
+      const center = convMessages.filter((msg) => msg.seq === aroundSeq);
+      const next =
+        safeAfter > 0
+          ? convMessages.filter((msg) => msg.seq > aroundSeq).slice(0, safeAfter)
+          : [];
+      return [...prev, ...center, ...next].map((msg) => ({ ...msg }));
     },
 
     listMessagesForMemory(listOptions = {}) {

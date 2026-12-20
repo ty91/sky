@@ -580,15 +580,22 @@ test('ConversationService queues follow-ups, drains FIFO on completion, and supp
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
-    assert.deepEqual(seenPrompts, ['first', 'second-edited']);
+    assert.equal(seenPrompts.length, 2);
+    for (const prompt of seenPrompts) {
+      assert.match(prompt, /^\[현재 시각: \d{4}-\d{2}-\d{2} \([일월화수목금토]\) \d{2}:\d{2} KST\]/);
+    }
+    assert.deepEqual(
+      seenPrompts.map((prompt) => prompt.split('\n\n').at(-1)),
+      ['first', 'second-edited'],
+    );
     const messages = service.listMessages(conv.id).messages;
     assert.deepEqual(
-      messages.map((m) => [m.role, m.status, m.content]),
+      messages.map((m) => [m.role, m.status, m.role === 'user' ? m.content : m.content.split('\n\n').at(-1)]),
       [
         ['user', 'completed', 'first'],
-        ['assistant', 'completed', 'reply:first'],
+        ['assistant', 'completed', 'first'],
         ['user', 'completed', 'second-edited'],
-        ['assistant', 'completed', 'reply:second-edited'],
+        ['assistant', 'completed', 'second-edited'],
       ],
     );
     assert.ok(events.some((e) => e.type === 'queue_updated'));
@@ -675,7 +682,10 @@ test('ConversationService steer interrupts active turn while preserving queue, a
     }
     releaseCurrent?.();
     assert.equal((await promoted.done).kind, 'ok');
-    assert.deepEqual(seenPrompts, ['one', 'steer-now', 'later']);
+    assert.deepEqual(
+      seenPrompts.map((prompt) => prompt.split('\n\n').at(-1)),
+      ['one', 'steer-now', 'later'],
+    );
   } finally {
     await manager.closeAll();
     store.close();

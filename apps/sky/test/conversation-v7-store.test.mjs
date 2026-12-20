@@ -540,13 +540,10 @@ test('ConversationService promoteSideChatToMain, rolloverMainSegment, and schedu
 
     const firstMainTurn = service.sendMessage({ conversationId: main.id, text: '첫 턴' });
     await firstMainTurn.done;
-    const activeSeg = store.createSegment({
-      conversationId: main.id,
-      backend: 'claude-agent-sdk',
-      sessionId: seenSessionIds[seenSessionIds.length - 1],
-      model: 'anthropic/claude-opus-4-7',
-      startSeq: 1,
-    });
+    const activeSeg = service.getActiveSegment(main.id);
+    assert.ok(activeSeg);
+    assert.equal(activeSeg.sessionId, seenSessionIds[seenSessionIds.length - 1]);
+    assert.equal(activeSeg.turnCount, 1);
 
     const rolled = await service.rolloverMainSegment('Manual rollover');
     assert.equal(rolled.closedSegment?.id, activeSeg.id);

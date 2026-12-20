@@ -728,7 +728,10 @@ test('host WebSocket supports 2-tier subscriptions, streaming, idempotency, abor
     const completed = await clientA.nextFrame(
       (frame) => frame.type === 'thread_event' && frame.event.type === 'turn_completed',
     );
-    assert.equal(completed.event.message.content, 'Hello World');
+    assert.match(
+      completed.event.message.content,
+      /^Hello \[현재 시각: \d{4}-\d{2}-\d{2} \([일월화수목금토]\) \d{2}:\d{2} KST\]\n\nWorld$/,
+    );
     assert.equal(turnCount, 1);
 
     const readRes = await clientA.sendCommand('mr-1', 'mark_read', {
@@ -1146,7 +1149,10 @@ test('Host WebSocket supports queue, edit, cancel, promote, and steer commands w
         frame.event.type === 'turn_completed' &&
         frame.event.turnId === steerRes.result.turnId,
     );
-    assert.deepEqual(seenPrompts, ['first-turn', 'queued-one-edited', 'steered-message']);
+    assert.deepEqual(
+      seenPrompts.map((prompt) => prompt.split('\n\n').at(-1)),
+      ['first-turn', 'queued-one-edited', 'steered-message'],
+    );
 
     clientA.ws.close();
     clientB.ws.close();

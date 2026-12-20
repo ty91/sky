@@ -10,12 +10,18 @@ import {
   inspectPrivateFile,
   type SkyHome,
 } from '../sky-home.js';
+import { assembleAgentPrompt } from './context-envelope.js';
 import {
   createHostEventBus,
   type HostEventBus,
   type QueuedMessageRecord,
   type ToolActivityStatus,
 } from './events.js';
+import {
+  createSegmentSteward,
+  type SegmentRolloverContext,
+  type SegmentSteward,
+} from './steward.js';
 import { MainConversationProtectedError, UnknownConversationError } from './store.js';
 import type {
   ChatMessageOrigin,
@@ -163,10 +169,15 @@ export type ConversationServiceOptions = {
   skyHome: SkyHome;
   agentConfigFactory: (context: AgentConfigFactoryContext) => AgentConfig;
   createTurnId?: () => string;
+  workspace?: string;
+  backendName?: string;
+  now?: () => number;
+  onBeforeSegmentRollover?: (context: SegmentRolloverContext) => Promise<string | undefined>;
 };
 
 export type ConversationService = {
   readonly eventBus: HostEventBus;
+  readonly segmentSteward: SegmentSteward;
   getHostId(): string;
   latestSeq(): number;
   getMainConversation(): ConversationListItem;
@@ -238,17 +249,6 @@ function sanitizeExtension(filename: string): string {
   return SAFE_EXTENSION_REGEX.test(ext) ? ext.toLowerCase() : '';
 }
 
-function buildPromptWithAttachments(
-  text: string,
-  attachments: ConversationAttachmentRecord[],
-): string {
-  if (attachments.length === 0) return text;
-  const lines = attachments.map(
-    (attachment) => `- ${attachment.filename} (${attachment.mimeType}): ${attachment.storagePath}`,
-  );
-  return `[Attached files]\n${lines.join('\n')}\n\n${text}`;
-}
-
 function isInsideDirectory(parentDir: string, filePath: string): boolean {
   const relative = path.relative(parentDir, filePath);
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
@@ -260,9 +260,25 @@ export function createConversationService(
   const { store, conversationManager, runtimeController, skyHome, agentConfigFactory } = options;
   const eventBus = options.eventBus ?? createHostEventBus();
   const createTurnId = options.createTurnId ?? randomUUID;
+  const backendName = options.backendName ?? conversationManager.backend ?? 'default';
+  const now = options.now ?? Date.now;
   const activeTurns = new Map<string, ActiveTurnState>();
   const queuedTurns = new Map<string, QueuedMessageRecord[]>();
   const pendingTurnAttachments = new Map<string, string[]>();
+
+  const segmentSteward = createSegmentSteward({
+    store,
+    conversationManager,
+    hasActiveTurn: (conversationId) => activeTurns.has(conversationId),
+    publishConversationUpserted: (conversationId) => {
+      publishConversationUpserted(conversationId);
+    },
+    backendName,
+    now,
+    ...(options.onBeforeSegmentRollover
+      ? { summarizeSegment: options.onBeforeSegmentRollover }
+      : {}),
+  });
 
   function cloneQueuedMessages(conversationId: string): QueuedMessageRecord[] {
     const list = queuedTurns.get(conversationId);
@@ -348,12 +364,14 @@ export function createConversationService(
       saveTurnAttachment: (file) => saveTurnAttachmentInternal(params.conversationId, file),
     });
 
-    const agentPrompt = buildPromptWithAttachments(params.text, resolvedAttachments);
     const done = executeTurnInBackground({
       conversationId: params.conversationId,
       turnId,
       assistantMessageId: assistantMessage.id,
-      agentPrompt,
+      userMessageId: userMessage.id,
+      userMessageSeq: userMessage.seq,
+      userText: params.text,
+      attachments: resolvedAttachments,
       transcriptUserText: params.text,
       agent,
       lease,
@@ -458,7 +476,10 @@ export function createConversationService(
     conversationId: string;
     turnId: string;
     assistantMessageId: string;
-    agentPrompt: string;
+    userMessageId?: string;
+    userMessageSeq?: number;
+    userText: string;
+    attachments?: ConversationAttachmentRecord[];
     transcriptUserText?: string;
     agent: AgentConfig;
     lease: ReturnType<NonNullable<typeof runtimeController>['lease']>;
@@ -467,7 +488,10 @@ export function createConversationService(
       conversationId,
       turnId,
       assistantMessageId,
-      agentPrompt,
+      userMessageId,
+      userMessageSeq,
+      userText,
+      attachments,
       transcriptUserText,
       agent,
       lease,
@@ -478,7 +502,7 @@ export function createConversationService(
       turnId,
       assistantMessageId,
       text: '',
-      startedAt: Date.now(),
+      startedAt: now(),
       tools: [],
     };
     activeTurns.set(conversationId, activeTurn);
@@ -491,6 +515,46 @@ export function createConversationService(
     return (async (): Promise<ConversationTurnResult> => {
       let shouldDrainQueue = false;
       try {
+        const conversation = store.get(conversationId);
+        let activeSegment = store.getActiveSegment(conversationId, backendName);
+        if (!activeSegment) {
+          const startSeq =
+            userMessageSeq ??
+            store.listMessages(conversationId, { limit: 1 }).latestSeq ??
+            0;
+          activeSegment = store.createSegment({
+            conversationId,
+            backend: backendName,
+            sessionId: '',
+            model: agent.model ?? '',
+            status: 'active',
+            startSeq,
+            createdAt: now(),
+          });
+        }
+
+        const isFirstTurnInSegment = activeSegment.turnCount === 0;
+        const pendingDeltas =
+          conversation?.kind === 'main' ? store.listUnconsumedMainDeltas() : [];
+        const excludeMessageIds = new Set<string>([assistantMessageId]);
+        if (userMessageId) {
+          excludeMessageIds.add(userMessageId);
+        }
+        const agentPrompt = conversation
+          ? assembleAgentPrompt({
+              conversation,
+              userText,
+              isFirstTurnInSegment,
+              store,
+              workspace: options.workspace,
+              nowMs: now(),
+              pendingDeltas,
+              attachments,
+              beforeSeq: userMessageSeq,
+              excludeMessageIds,
+            })
+          : userText;
+
         const result = await conversationManager.runTurn(conversationId, agent, agentPrompt, {
           onTextDelta: (delta) => {
             activeTurn.text += delta;
@@ -561,6 +625,38 @@ export function createConversationService(
             content: finalContent,
             status: 'completed',
           });
+
+          const currentSegment = store.getActiveSegment(conversationId, backendName) ?? activeSegment;
+          const usage = result.usage;
+          const totalInputTokens = usage
+            ? (usage.inputTokens ?? 0) +
+              (usage.cacheReadTokens ?? 0) +
+              (usage.cacheWriteTokens ?? 0)
+            : undefined;
+          store.updateSegment(currentSegment.id, {
+            sessionId: result.handle.sessionId,
+            ...(result.handle.sessionFile !== undefined
+              ? { resumeRef: result.handle.sessionFile }
+              : {}),
+            model: agent.model ?? currentSegment.model,
+            turnCount: currentSegment.turnCount + 1,
+            ...(updated ? { endSeq: updated.seq } : {}),
+            lastTurnAt: now(),
+            ...(usage
+              ? {
+                  lastInputTokens: totalInputTokens,
+                  lastCacheReadTokens: usage.cacheReadTokens ?? 0,
+                  lastCacheWriteTokens: usage.cacheWriteTokens ?? 0,
+                }
+              : {}),
+          });
+          if (pendingDeltas.length > 0) {
+            store.consumeMainDeltas(
+              pendingDeltas.map((delta) => delta.id),
+              currentSegment.id,
+            );
+          }
+
           if (activeTurns.get(conversationId)?.turnId === turnId) {
             activeTurns.delete(conversationId);
             shouldDrainQueue = true;
@@ -649,6 +745,7 @@ export function createConversationService(
 
   const service: ConversationService = {
     eventBus,
+    segmentSteward,
 
     getHostId() {
       return store.getHostId();
@@ -761,7 +858,10 @@ export function createConversationService(
     },
 
     getActiveSegment(conversationId) {
-      return store.getActiveSegment(conversationId);
+      return (
+        store.getActiveSegment(conversationId, backendName) ??
+        store.getActiveSegment(conversationId)
+      );
     },
 
     listSegments(conversationId, limit) {
@@ -769,19 +869,8 @@ export function createConversationService(
     },
 
     async rolloverMainSegment(reason) {
-      const main = store.ensureMainConversation();
-      const active = store.getActiveSegment(main.id);
-      const latestSeq = store.listMessages(main.id, { limit: 1 }).latestSeq ?? active?.startSeq ?? 0;
-      const closedSegment = active
-        ? store.closeSegment(active.id, {
-            status: 'rolled_over',
-            endSeq: latestSeq,
-            ...(reason !== undefined ? { handoffSummary: reason } : {}),
-          })
-        : undefined;
-      await conversationManager.purge(main.id);
-      publishConversationUpserted(main.id);
-      return closedSegment ? { closedSegment } : {};
+      const result = await segmentSteward.rolloverMain(reason ?? 'manual');
+      return result.closedSegment ? { closedSegment: result.closedSegment } : {};
     },
 
     getActiveTurn(conversationId) {
@@ -989,7 +1078,8 @@ export function createConversationService(
         conversationId,
         turnId,
         assistantMessageId: assistantMessage.id,
-        agentPrompt: input.prompt,
+        userMessageSeq: assistantMessage.seq,
+        userText: input.prompt,
         agent,
         lease,
       });

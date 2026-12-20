@@ -8,6 +8,7 @@ export const WORKSPACE_PROMPTS = [
   { role: 'agents', filename: 'AGENTS.md' },
   { role: 'user', filename: 'USER.md' },
   { role: 'memory', filename: 'MEMORY.md' },
+  { role: 'working', filename: 'memory/_working.md' },
 ] as const;
 
 export type WorkspacePromptRole = (typeof WORKSPACE_PROMPTS)[number]['role'];

@@ -24,6 +24,7 @@ import type {
   AgentSessionFactory,
   AgentToolResult,
   AgentToolSpec,
+  AgentTurnUsage,
   CreateAgentSessionOptions,
 } from './types.js';
 
@@ -315,6 +316,43 @@ function extractClaudeToolResults(message: SDKMessage): ExtractedToolResult[] {
   return results;
 }
 
+function readFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function extractClaudeResultUsage(message: SDKMessage): AgentTurnUsage | undefined {
+  if (message.type !== 'result') {
+    return undefined;
+  }
+
+  const rawUsage = (message as { usage?: unknown }).usage;
+  if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) {
+    return undefined;
+  }
+
+  const record = rawUsage as Record<string, unknown>;
+  const inputTokens = readFiniteNumber(record.input_tokens);
+  const outputTokens = readFiniteNumber(record.output_tokens);
+  const cacheReadTokens = readFiniteNumber(record.cache_read_input_tokens);
+  const cacheWriteTokens = readFiniteNumber(record.cache_creation_input_tokens);
+
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cacheReadTokens === undefined &&
+    cacheWriteTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+  };
+}
+
 function formatResultError(message: SDKMessage): Error | undefined {
   if (message.type !== 'result' || message.subtype === 'success') {
     return undefined;
@@ -498,7 +536,12 @@ class ClaudeAgentSdkSession implements AgentSession {
           }
           resultError = formatResultError(message);
           if (!resultError && message.subtype === 'success') {
-            this.emit({ type: 'turn_end', text: message.result });
+            const usage = extractClaudeResultUsage(message);
+            this.emit({
+              type: 'turn_end',
+              text: message.result,
+              ...(usage !== undefined ? { usage } : {}),
+            });
           }
         }
       }

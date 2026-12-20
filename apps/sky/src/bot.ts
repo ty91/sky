@@ -7,6 +7,11 @@ import {
   createAttachFilesToolSpec,
 } from './agents/tools/attach-files.js';
 import {
+  READ_HISTORY_WINDOW_TOOL_NAME,
+  SEARCH_HISTORY_TOOL_NAME,
+  createHistoryToolSpecs,
+} from './agents/tools/history.js';
+import {
   CANCEL_SCHEDULED_TOOL_NAME,
   LIST_SCHEDULED_TOOL_NAME,
   SCHEDULE_REMINDER_TOOL_NAME,
@@ -18,6 +23,7 @@ import {
   createConversationService,
   type ConversationService,
 } from './conversation/service.js';
+import type { SegmentSteward } from './conversation/steward.js';
 import { openConversationStore } from './conversation/store.js';
 import type { RuntimeController } from './runtime/controller.js';
 import { createRuntimeAdmin, type RuntimeAdmin } from './runtime/admin.js';
@@ -43,6 +49,7 @@ import type { ClaudeQueryDiagnostics } from './agents/backend/claude-observabili
 export type BotRuntime = {
   admin: RuntimeAdmin;
   conversationService: ConversationService;
+  segmentSteward: SegmentSteward;
   eventBus: HostEventBus;
   createConversation(options?: CreateConversationOptions): string;
   getConversation(id: string): ConversationRecord | undefined;
@@ -66,7 +73,7 @@ function safeRead(filePath: string): string {
 }
 
 export function loadSystemPrompt(workspace: string): string {
-  const promptFiles = ['SOUL.md', 'AGENTS.md', 'USER.md', 'MEMORY.md'] as const;
+  const promptFiles = ['SOUL.md', 'AGENTS.md', 'USER.md'] as const;
   const loaded: string[] = [];
   const missing: string[] = [];
   const promptParts: string[] = [];
@@ -134,6 +141,8 @@ export async function startBotRuntime(
     eventBus,
     runtimeController,
     skyHome,
+    workspace: settings.workspace,
+    backendName: createSession.backend,
     agentConfigFactory: ({ conversationId: turnConversationId, saveTurnAttachment }) => {
       const conversationModel = conversationStore.get(turnConversationId)?.model;
       return createMainAgentConfig({
@@ -144,6 +153,8 @@ export async function startBotRuntime(
           SCHEDULE_REMINDER_TOOL_NAME,
           LIST_SCHEDULED_TOOL_NAME,
           CANCEL_SCHEDULED_TOOL_NAME,
+          SEARCH_HISTORY_TOOL_NAME,
+          READ_HISTORY_WINDOW_TOOL_NAME,
         ],
         customToolsFactory: ({ conversationId }) => [
           createAttachFilesToolSpec({
@@ -158,6 +169,9 @@ export async function startBotRuntime(
           ...createScheduledToolSpecs({
             store: scheduledJobStore,
             channelId: 'app',
+          }),
+          ...createHistoryToolSpecs({
+            store: conversationStore,
           }),
         ],
       });
@@ -181,6 +195,7 @@ export async function startBotRuntime(
   return {
     admin: createRuntimeAdmin(conversationManager, scheduledJobStore),
     conversationService,
+    segmentSteward: conversationService.segmentSteward,
     eventBus,
     createConversation(options) {
       return conversationManager.create(options);

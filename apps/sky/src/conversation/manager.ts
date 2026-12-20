@@ -1,5 +1,5 @@
 import { createDefaultAgentSessionFactory } from '../agents/backend/index.js';
-import type { AgentBackend, AgentSession } from '../agents/backend/types.js';
+import type { AgentBackend, AgentSession, AgentTurnUsage } from '../agents/backend/types.js';
 import type { AgentConfig } from '../agents/types.js';
 import { createInMemoryConversationStore, UnknownConversationError } from './store.js';
 import type {
@@ -54,6 +54,7 @@ type ConversationEntry = {
   activeTurnInterrupted: boolean;
   activeText: string;
   activeFinalText: string;
+  activeUsage?: AgentTurnUsage;
   activeMessages: string[];
   activeDeltaTasks: Promise<void>[];
   activeMessageDelivery: Promise<void>;
@@ -182,6 +183,7 @@ function wireStreaming(entry: ConversationEntry, session: AgentSession): void {
 
     if (event.type === 'turn_end') {
       entry.activeFinalText = event.text;
+      entry.activeUsage = event.usage;
       const onFinal = entry.activeOptions?.onFinal;
       if (onFinal) {
         enqueueDelivery(entry, () => onFinal(event.text));
@@ -219,6 +221,7 @@ async function runWorker(
     entry.activeTurnInterrupted = false;
     entry.activeText = '';
     entry.activeFinalText = '';
+    entry.activeUsage = undefined;
     entry.activeMessages = [];
     entry.activeDeltaTasks = [];
     entry.activeMessageDelivery = Promise.resolve();
@@ -247,6 +250,7 @@ async function runWorker(
           text: entry.activeFinalText || entry.activeText,
           messages: entry.activeMessages,
           handle,
+          ...(entry.activeUsage !== undefined ? { usage: entry.activeUsage } : {}),
         });
       }
     } catch (error) {
@@ -316,6 +320,8 @@ export function createConversationManager(options: ConversationManagerOptions): 
   }
 
   const manager: ConversationManager = {
+    backend: agentBackend,
+
     create(createOptions) {
       return store.create(createOptions).id;
     },

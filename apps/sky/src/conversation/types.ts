@@ -1,5 +1,5 @@
 import type { AgentConfig } from '../agents/types.js';
-import type { AgentSessionFactory } from '../agents/backend/types.js';
+import type { AgentBackend, AgentSessionFactory, AgentTurnUsage } from '../agents/backend/types.js';
 
 export type ConversationSource = 'app' | 'slack_dm' | 'scheduled';
 
@@ -301,8 +301,15 @@ export interface ConversationStore {
   listSessions(backend: string): ConversationSummary[];
   appendMessage(input: AppendMessageInput): ChatMessageRecord;
   updateMessage(id: string, patch: UpdateMessagePatch): ChatMessageRecord | undefined;
+  getMessageById(id: string): ChatMessageRecord | undefined;
   getMessageByCommandId(conversationId: string, commandId: string): ChatMessageRecord | undefined;
   listMessages(conversationId: string, options?: ListMessagesOptions): ListMessagesPage;
+  getMessageWindow(
+    conversationId: string,
+    aroundSeq: number,
+    before?: number,
+    after?: number,
+  ): ChatMessageRecord[];
   listMessagesForMemory(options?: ListMessagesForMemoryOptions): ChatMessageRecord[];
   searchMessages(options: MessageSearchOptions): MessageSearchResult[];
   latestSeq(): number;
@@ -337,7 +344,13 @@ export type ConversationToolEndEvent = {
 };
 
 export type ConversationTurnResult =
-  | { kind: 'ok'; text: string; messages: string[]; handle: ConversationHandle }
+  | {
+      kind: 'ok';
+      text: string;
+      messages: string[];
+      handle: ConversationHandle;
+      usage?: AgentTurnUsage;
+    }
   | { kind: 'interrupted' }
   | { kind: 'error'; error: Error };
 
@@ -356,6 +369,7 @@ export type ConversationManagerOptions = {
 };
 
 export type ConversationManager = {
+  readonly backend?: AgentBackend;
   create(options?: CreateConversationOptions): string;
   get(id: string): ConversationRecord | undefined;
   find(link: ConversationLink): string | undefined;

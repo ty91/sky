@@ -13,6 +13,7 @@ import type {
   AgentSession,
   AgentSessionFactory,
   AgentToolSpec,
+  AgentTurnUsage,
   CreateAgentSessionOptions,
 } from './types.js';
 
@@ -37,6 +38,7 @@ type PiContentBlock = {
 type PiMessage = {
   role?: unknown;
   content?: unknown;
+  usage?: unknown;
 };
 
 type PiSessionEvent = {
@@ -164,20 +166,59 @@ function extractPiAssistantMessageText(event: PiSessionEvent): string | undefine
   return text.length > 0 ? text : undefined;
 }
 
-function extractPiTurnEndText(event: PiSessionEvent): string | undefined {
+function readFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function extractPiMessageUsage(message: PiMessage | undefined): AgentTurnUsage | undefined {
+  const rawUsage = message?.usage;
+  if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) {
+    return undefined;
+  }
+
+  const record = rawUsage as Record<string, unknown>;
+  const inputTokens = readFiniteNumber(record.input);
+  const outputTokens = readFiniteNumber(record.output);
+  const cacheReadTokens = readFiniteNumber(record.cacheRead);
+  const cacheWriteTokens = readFiniteNumber(record.cacheWrite);
+
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cacheReadTokens === undefined &&
+    cacheWriteTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+  };
+}
+
+function extractPiTurnEnd(
+  event: PiSessionEvent,
+): { text: string; usage?: AgentTurnUsage } | undefined {
   if (event.type !== 'agent_end' || event.willRetry) {
     return undefined;
   }
   const messages = event.messages;
   if (!Array.isArray(messages)) {
-    return '';
+    return { text: '' };
   }
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     if (messages[i]?.role === 'assistant') {
-      return extractPiMessageText(messages[i]);
+      const usage = extractPiMessageUsage(messages[i]);
+      return {
+        text: extractPiMessageText(messages[i]),
+        ...(usage !== undefined ? { usage } : {}),
+      };
     }
   }
-  return '';
+  return { text: '' };
 }
 
 export function toPiToolDefinition(spec: AgentToolSpec): ToolDefinition {
@@ -247,9 +288,13 @@ function toAgentSession(session: PiSession): AgentSession {
           listener({ type: 'assistant_message', text: assistantText });
           return;
         }
-        const turnEndText = extractPiTurnEndText(event);
-        if (turnEndText !== undefined) {
-          listener({ type: 'turn_end', text: turnEndText });
+        const turnEnd = extractPiTurnEnd(event);
+        if (turnEnd !== undefined) {
+          listener({
+            type: 'turn_end',
+            text: turnEnd.text,
+            ...(turnEnd.usage !== undefined ? { usage: turnEnd.usage } : {}),
+          });
         }
       }),
   };

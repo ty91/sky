@@ -2,12 +2,19 @@ import type { ConversationLink } from '../../conversation/types.js';
 import type { AgentConfig } from '../types.js';
 import type { ZodRawShape } from 'zod';
 
+export type AgentTurnUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+};
+
 export type AgentSessionEvent =
   | { type: 'text_delta'; delta: string }
   | { type: 'assistant_message'; text: string }
   | { type: 'tool_start'; toolCallId: string; toolName: string; summary?: string }
   | { type: 'tool_end'; toolCallId: string; toolName: string; isError?: boolean }
-  | { type: 'turn_end'; text: string };
+  | { type: 'turn_end'; text: string; usage?: AgentTurnUsage };
 
 export type AgentSession = {
   readonly sessionId: string;
