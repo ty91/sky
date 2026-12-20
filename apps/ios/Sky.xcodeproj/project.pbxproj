@@ -10,12 +10,20 @@
 		A10000040000000000000002 /* SkyKit in Frameworks */ = {isa = PBXBuildFile; productRef = A100000A0000000000000001 /* SkyKit */; };
 		A10000040000000000000004 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000004 /* QRScannerView.swift */; };
 		A10000040000000000000005 /* MobileRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000005 /* MobileRootView.swift */; };
+		A10000040000000000000006 /* MobileSideChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000006 /* MobileSideChatViews.swift */; };
+		A10000040000000000000007 /* MobileMemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000007 /* MobileMemoryView.swift */; };
+		A10000040000000000000008 /* MobileRoutinesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000008 /* MobileRoutinesView.swift */; };
+		A10000040000000000000009 /* MobileSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000009 /* MobileSearchView.swift */; };
 
 		A10000030000000000000001 /* Sky.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sky.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000002 /* SkyiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyiOSApp.swift; sourceTree = "<group>"; };
 		A10000030000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000030000000000000004 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		A10000030000000000000005 /* MobileRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRootView.swift; sourceTree = "<group>"; };
+		A10000030000000000000006 /* MobileSideChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSideChatViews.swift; sourceTree = "<group>"; };
+		A10000030000000000000007 /* MobileMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileMemoryView.swift; sourceTree = "<group>"; };
+		A10000030000000000000008 /* MobileRoutinesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRoutinesView.swift; sourceTree = "<group>"; };
+		A10000030000000000000009 /* MobileSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSearchView.swift; sourceTree = "<group>"; };
 
 		A10000060000000000000002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
@@ -41,6 +49,10 @@
 				A10000030000000000000002 /* SkyiOSApp.swift */,
 				A10000030000000000000004 /* QRScannerView.swift */,
 				A10000030000000000000005 /* MobileRootView.swift */,
+				A10000030000000000000006 /* MobileSideChatViews.swift */,
+				A10000030000000000000007 /* MobileMemoryView.swift */,
+				A10000030000000000000008 /* MobileRoutinesView.swift */,
+				A10000030000000000000009 /* MobileSearchView.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -117,6 +129,10 @@
 				A10000040000000000000001 /* SkyiOSApp.swift in Sources */,
 				A10000040000000000000004 /* QRScannerView.swift in Sources */,
 				A10000040000000000000005 /* MobileRootView.swift in Sources */,
+				A10000040000000000000006 /* MobileSideChatViews.swift in Sources */,
+				A10000040000000000000007 /* MobileMemoryView.swift in Sources */,
+				A10000040000000000000008 /* MobileRoutinesView.swift in Sources */,
+				A10000040000000000000009 /* MobileSearchView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
