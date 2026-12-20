@@ -1607,6 +1607,194 @@ final class SkyKitTests: XCTestCase {
             ]
         )
     }
+
+    @MainActor
+    func testForegroundWakeupPreservesMainChatMessagesWithoutDuplicateSubscribe() async throws {
+        let session = MockWebSocketSession()
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 2
+        ))
+
+        let mainConv = ConversationSummary(
+            id: "main",
+            title: "Main",
+            source: .app,
+            kind: .main,
+            memoryPolicy: .include,
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_002_000,
+            latestSeq: 2
+        )
+        let status = DaemonStatus(
+            instanceId: "inst-1",
+            supervision: DaemonSupervision(mode: .foreground),
+            process: DaemonProcess(pid: 1, state: .running, startedAt: "2026-12-20T00:00:00Z", uptimeMs: 100),
+            runtime: DaemonRuntime(kind: .standalone, state: .ready),
+            productVersion: "0.7.0",
+            agent: DaemonAgent(backend: .claudeAgentSDK, model: "anthropic/claude-opus-4-6"),
+            activeWorkCount: 0
+        )
+
+        await session.yield(.shellSnapshot(
+            latestSeq: 2,
+            conversations: [mainConv],
+            status: status,
+            scheduledJobs: [],
+            mainConversation: mainConv,
+            sideChats: [],
+            activeTasks: []
+        ))
+        try await Task.sleep(for: .milliseconds(40))
+
+        let msg1 = ChatMessage(
+            seq: 1,
+            id: "m-1",
+            conversationId: "main",
+            role: .user,
+            status: .completed,
+            content: "안녕",
+            createdAt: 1_700_000_001_000,
+            updatedAt: 1_700_000_001_000
+        )
+        let msg2 = ChatMessage(
+            seq: 2,
+            id: "m-2",
+            conversationId: "main",
+            role: .assistant,
+            status: .completed,
+            content: "안녕하세요",
+            createdAt: 1_700_000_002_000,
+            updatedAt: 1_700_000_002_000
+        )
+        await session.yield(.threadSnapshot(
+            conversationId: "main",
+            messages: [msg1, msg2],
+            hasMore: true,
+            oldestSeq: 1,
+            latestSeq: 2,
+            activeTurn: nil
+        ))
+        try await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertEqual(store.messagesByConversation["main"]?.map(\.id), ["m-1", "m-2"])
+        XCTAssertEqual(store.hasMoreByConversation["main"], true)
+        XCTAssertEqual(store.oldestSeqByConversation["main"], 1)
+
+        let initialSubscribes = await session.sentFrames.filter { frame in
+            if case .subscribeThread(let id, _, _) = frame { return id == "main" }
+            return false
+        }.count
+        XCTAssertEqual(initialSubscribes, 1)
+
+        for cycle in 1...3 {
+            await store.handleForegroundWakeup()
+            await session.yield(.shellSnapshot(
+                latestSeq: 2,
+                conversations: [mainConv],
+                status: status,
+                scheduledJobs: [],
+                mainConversation: mainConv,
+                sideChats: [],
+                activeTasks: []
+            ))
+            await session.yield(.threadSnapshot(
+                conversationId: "main",
+                messages: [],
+                hasMore: false,
+                oldestSeq: nil,
+                latestSeq: nil,
+                activeTurn: nil
+            ))
+            try await Task.sleep(for: .milliseconds(40))
+
+            XCTAssertEqual(
+                store.messagesByConversation["main"]?.map(\.id),
+                ["m-1", "m-2"],
+                "Cycle \(cycle) should preserve existing messages"
+            )
+            XCTAssertEqual(store.hasMoreByConversation["main"], true)
+            XCTAssertEqual(store.oldestSeqByConversation["main"], 1)
+
+            let totalSubscribes = await session.sentFrames.filter { frame in
+                if case .subscribeThread(let id, _, _) = frame { return id == "main" }
+                return false
+            }.count
+            XCTAssertEqual(totalSubscribes, 1 + cycle)
+        }
+    }
+
+    @MainActor
+    func testOverlappingDeltaThreadSubscriptionsPreserveMessages() async throws {
+        let session = MockWebSocketSession()
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 2
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+
+        let msg1 = ChatMessage(
+            seq: 1,
+            id: "m-1",
+            conversationId: "main",
+            role: .user,
+            status: .completed,
+            content: "첫 메시지",
+            createdAt: 1_700_000_001_000,
+            updatedAt: 1_700_000_001_000
+        )
+        store.applyServerFrame(.threadSnapshot(
+            conversationId: "main",
+            messages: [msg1],
+            hasMore: true,
+            oldestSeq: 1,
+            latestSeq: 1,
+            activeTurn: nil
+        ))
+        XCTAssertEqual(store.messagesByConversation["main"]?.map(\.id), ["m-1"])
+
+        await store.subscribeThread(conversationId: "main")
+        await store.subscribeThread(conversationId: "main")
+
+        store.applyServerFrame(.threadSnapshot(
+            conversationId: "main",
+            messages: [],
+            hasMore: false,
+            oldestSeq: nil,
+            latestSeq: nil,
+            activeTurn: nil
+        ))
+        store.applyServerFrame(.threadSnapshot(
+            conversationId: "main",
+            messages: [],
+            hasMore: false,
+            oldestSeq: nil,
+            latestSeq: nil,
+            activeTurn: nil
+        ))
+
+        XCTAssertEqual(store.messagesByConversation["main"]?.map(\.id), ["m-1"])
+        XCTAssertEqual(store.hasMoreByConversation["main"], true)
+        XCTAssertEqual(store.oldestSeqByConversation["main"], 1)
+    }
 }
 
 private actor MockCommandRecorder {

@@ -60,9 +60,14 @@ public final class SkyAppStore: ObservableObject {
     private var livenessTask: Task<Void, Never>?
     private var generation: UInt64 = 0
     private var reconnectDelaySeconds: Double = 0.5
+    private struct PendingThreadSubscription {
+        let id: UUID
+        let isDelta: Bool
+    }
+
     private var logsSubscribed: Bool = false
     private var lastLogCursor: String?
-    private var pendingAfterSeqSubscriptions: Set<String> = []
+    private var pendingThreadSubscriptions: [String: [PendingThreadSubscription]] = [:]
     private var subscribedThreadIds: Set<String> = []
     private var searchRequestGeneration: UInt64 = 0
 
@@ -217,7 +222,7 @@ public final class SkyAppStore: ObservableObject {
         logs = []
         latestPairingGrant = nil
         subscribedThreadIds = []
-        pendingAfterSeqSubscriptions = []
+        pendingThreadSubscriptions = [:]
         searchRequestGeneration &+= 1
     }
 
@@ -295,7 +300,7 @@ public final class SkyAppStore: ObservableObject {
         currentExpectedHostId = nil
         logsSubscribed = false
         subscribedThreadIds = []
-        pendingAfterSeqSubscriptions = []
+        pendingThreadSubscriptions = [:]
         connectionState = .disconnected
     }
 
@@ -314,10 +319,13 @@ public final class SkyAppStore: ObservableObject {
         if case .revoked = connectionState {
             return
         }
+        let activeGeneration = generation
         if let session = wsSession {
             let alive = await session.ping(timeout: .seconds(3))
+            guard activeGeneration == generation else {
+                return
+            }
             if alive {
-                try? await session.send(.subscribeShell(includeArchived: showArchived))
                 var threadIds = subscribedThreadIds
                 if let mainConversationId {
                     threadIds.insert(mainConversationId)
@@ -325,12 +333,23 @@ public final class SkyAppStore: ObservableObject {
                 if let selectedId = selectedConversationId {
                     threadIds.insert(selectedId)
                 }
+                subscribedThreadIds.formUnion(threadIds)
+                try? await session.send(.subscribeShell(includeArchived: showArchived))
+                guard activeGeneration == generation else {
+                    return
+                }
                 for threadId in threadIds.sorted() {
+                    guard activeGeneration == generation else {
+                        return
+                    }
                     let latestSeq = messagesByConversation[threadId]?.last?.seq
                     await sendSubscribeThread(conversationId: threadId, afterSeq: latestSeq)
                 }
                 return
             }
+        }
+        guard activeGeneration == generation else {
+            return
         }
         await triggerImmediateReconnect()
     }
@@ -951,6 +970,7 @@ public final class SkyAppStore: ObservableObject {
                 if let mainConversationId {
                     threadsToResubscribe.insert(mainConversationId)
                 }
+                subscribedThreadIds.formUnion(threadsToResubscribe)
                 let sortedThreads = threadsToResubscribe.sorted()
                 var afterSeqByThread: [String: Int] = [:]
                 for threadId in sortedThreads {
@@ -960,12 +980,16 @@ public final class SkyAppStore: ObservableObject {
                 }
                 let shouldSubscribeLogs = logsSubscribed
                 let cursor = lastLogCursor
+                let activeGeneration = generation
                 Task { [weak self] in
+                    guard let self, self.generation == activeGeneration else { return }
                     try? await session.send(.subscribeShell(includeArchived: includeArchived))
                     for threadId in sortedThreads {
-                        await self?.sendSubscribeThread(conversationId: threadId, afterSeq: afterSeqByThread[threadId])
+                        guard self.generation == activeGeneration else { return }
+                        await self.sendSubscribeThread(conversationId: threadId, afterSeq: afterSeqByThread[threadId])
                     }
                     if shouldSubscribeLogs {
+                        guard self.generation == activeGeneration else { return }
                         try? await session.send(.subscribeLogs(cursor: cursor))
                     }
                 }
@@ -1000,12 +1024,15 @@ public final class SkyAppStore: ObservableObject {
                 if selectedConversationId == nil {
                     selectedConversationId = resolvedMain.id
                 }
+                let wasAlreadySubscribed = subscribedThreadIds.contains(resolvedMain.id)
                 subscribedThreadIds.insert(resolvedMain.id)
-                if wsSession != nil {
+                if !wasAlreadySubscribed, wsSession != nil {
                     let mainId = resolvedMain.id
                     let afterSeq = messagesByConversation[mainId]?.last?.seq
+                    let activeGeneration = generation
                     Task { [weak self] in
-                        await self?.sendSubscribeThread(conversationId: mainId, afterSeq: afterSeq)
+                        guard let self, self.generation == activeGeneration else { return }
+                        await self.sendSubscribeThread(conversationId: mainId, afterSeq: afterSeq)
                     }
                 }
             }
@@ -1046,7 +1073,7 @@ public final class SkyAppStore: ObservableObject {
             applyHostEvent(event)
 
         case .threadSnapshot(let conversationId, let messages, let hasMore, let oldestSeq, let latestSeq, let activeTurn, let queuedMessages):
-            let wasDeltaSync = pendingAfterSeqSubscriptions.remove(conversationId) != nil
+            let wasDeltaSync = consumePendingThreadSubscription(for: conversationId)
             if wasDeltaSync, let existing = messagesByConversation[conversationId], !existing.isEmpty {
                 mergeMessages(messages, conversationId: conversationId)
                 if oldestSeqByConversation[conversationId] == nil, let oldestSeq {
@@ -1230,6 +1257,7 @@ public final class SkyAppStore: ObservableObject {
         guard activeGeneration == generation else { return }
         guard let baseURL = currentBaseURL, let token = currentToken else { return }
 
+        pendingThreadSubscriptions = [:]
         connectionState = .connecting
         do {
             let session = try await client.connectWebSocket(
@@ -1282,6 +1310,7 @@ public final class SkyAppStore: ObservableObject {
         livenessTask?.cancel()
         livenessTask = nil
         wsSession = nil
+        pendingThreadSubscriptions = [:]
 
         switch reason {
         case .explicit:
@@ -1346,6 +1375,7 @@ public final class SkyAppStore: ObservableObject {
         stopTransportTasks()
         let session = wsSession
         wsSession = nil
+        pendingThreadSubscriptions = [:]
         if let session {
             Task {
                 await session.disconnect()
@@ -1366,12 +1396,38 @@ public final class SkyAppStore: ObservableObject {
     private func sendSubscribeThread(conversationId: String, afterSeq: Int?) async {
         subscribedThreadIds.insert(conversationId)
         guard let session = wsSession else { return }
-        if afterSeq != nil {
-            pendingAfterSeqSubscriptions.insert(conversationId)
-        } else {
-            pendingAfterSeqSubscriptions.remove(conversationId)
+        let entry = PendingThreadSubscription(id: UUID(), isDelta: afterSeq != nil)
+        pendingThreadSubscriptions[conversationId, default: []].append(entry)
+        do {
+            try await session.send(.subscribeThread(conversationId: conversationId, afterSeq: afterSeq, limit: 50))
+        } catch {
+            removePendingThreadSubscription(id: entry.id, conversationId: conversationId)
         }
-        try? await session.send(.subscribeThread(conversationId: conversationId, afterSeq: afterSeq, limit: 50))
+    }
+
+    private func consumePendingThreadSubscription(for conversationId: String) -> Bool {
+        guard var queue = pendingThreadSubscriptions[conversationId], !queue.isEmpty else {
+            return false
+        }
+        let first = queue.removeFirst()
+        if queue.isEmpty {
+            pendingThreadSubscriptions.removeValue(forKey: conversationId)
+        } else {
+            pendingThreadSubscriptions[conversationId] = queue
+        }
+        return first.isDelta
+    }
+
+    private func removePendingThreadSubscription(id: UUID, conversationId: String) {
+        guard var queue = pendingThreadSubscriptions[conversationId] else {
+            return
+        }
+        queue.removeAll { $0.id == id }
+        if queue.isEmpty {
+            pendingThreadSubscriptions.removeValue(forKey: conversationId)
+        } else {
+            pendingThreadSubscriptions[conversationId] = queue
+        }
     }
 
     private func markRead(conversationId: String, seq: Int) async {
@@ -1457,7 +1513,7 @@ public final class SkyAppStore: ObservableObject {
         queuedMessagesByConversation.removeValue(forKey: id)
         streamingTextByConversation.removeValue(forKey: id)
         subscribedThreadIds.remove(id)
-        pendingAfterSeqSubscriptions.remove(id)
+        pendingThreadSubscriptions.removeValue(forKey: id)
         if lastSettledSideChat?.id == id {
             lastSettledSideChat = nil
         }
