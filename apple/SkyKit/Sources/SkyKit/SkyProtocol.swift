@@ -1123,11 +1123,83 @@ public struct SettingsPatch: Encodable, Sendable, Equatable {
     }
 }
 
-public enum WorkspacePromptRole: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+public enum WorkspacePromptRole: RawRepresentable, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case soul
     case agents
     case user
     case memory
+    case working
+    case unknown(String)
+
+    public static let allCases: [WorkspacePromptRole] = [
+        .soul,
+        .agents,
+        .user,
+        .memory,
+        .working,
+    ]
+
+    public var rawValue: String {
+        switch self {
+        case .soul:
+            return "soul"
+        case .agents:
+            return "agents"
+        case .user:
+            return "user"
+        case .memory:
+            return "memory"
+        case .working:
+            return "working"
+        case .unknown(let value):
+            return value
+        }
+    }
+
+    public var defaultFilename: String {
+        switch self {
+        case .soul:
+            return "SOUL.md"
+        case .agents:
+            return "AGENTS.md"
+        case .user:
+            return "USER.md"
+        case .memory:
+            return "MEMORY.md"
+        case .working:
+            return "_working.md"
+        case .unknown(let value):
+            return value
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "soul":
+            self = .soul
+        case "agents":
+            self = .agents
+        case "user":
+            self = .user
+        case "memory":
+            self = .memory
+        case "working":
+            self = .working
+        default:
+            self = .unknown(rawValue)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        self = Self(rawValue: value) ?? .unknown(value)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 public enum WorkspacePromptStatus: String, Codable, Sendable, Equatable, Hashable {

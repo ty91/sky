@@ -230,9 +230,14 @@ private struct AgentSettingsTabView: View {
 private struct PromptsTabView: View {
     @ObservedObject var store: SkyAppStore
     @State private var selectedRole: WorkspacePromptRole = .soul
+    @State private var isLoading = false
 
     private var prompts: [WorkspacePromptEntry] {
         store.prompts?.prompts ?? []
+    }
+
+    private var displayedRoles: [WorkspacePromptRole] {
+        prompts.isEmpty ? WorkspacePromptRole.allCases : prompts.map(\.role)
     }
 
     private var selectedPrompt: WorkspacePromptEntry? {
@@ -243,20 +248,21 @@ private struct PromptsTabView: View {
         VStack(spacing: 0) {
             HStack {
                 Picker("파일", selection: $selectedRole) {
-                    ForEach(WorkspacePromptRole.allCases, id: \.self) { role in
-                        Text(filename(for: role)).tag(role)
+                    ForEach(displayedRoles, id: \.self) { role in
+                        Text(label(for: role)).tag(role)
                     }
                 }
                 .pickerStyle(.segmented)
 
                 Button {
                     Task {
-                        await store.refreshPrompts()
+                        await reloadPrompts()
                     }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(.borderless)
+                .disabled(isLoading)
             }
             .padding()
 
@@ -283,28 +289,34 @@ private struct PromptsTabView: View {
                     }
                 }
                 .padding()
-            } else {
+            } else if isLoading {
                 Spacer()
                 ProgressView()
+                Spacer()
+            } else {
+                Spacer()
+                Text("프롬프트 없음")
+                    .foregroundStyle(.secondary)
                 Spacer()
             }
         }
         .task {
-            await store.refreshPrompts()
+            await reloadPrompts()
         }
     }
 
-    private func filename(for role: WorkspacePromptRole) -> String {
-        switch role {
-        case .soul:
-            return "SOUL.md"
-        case .agents:
-            return "AGENTS.md"
-        case .user:
-            return "USER.md"
-        case .memory:
-            return "MEMORY.md"
+    private func reloadPrompts() async {
+        isLoading = true
+        defer { isLoading = false }
+        await store.refreshPrompts()
+    }
+
+    private func label(for role: WorkspacePromptRole) -> String {
+        if case .unknown = role,
+           let filename = prompts.first(where: { $0.role == role })?.filename {
+            return filename
         }
+        return role.defaultFilename
     }
 }
 

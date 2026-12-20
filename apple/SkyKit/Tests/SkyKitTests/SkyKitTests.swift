@@ -1795,6 +1795,97 @@ final class SkyKitTests: XCTestCase {
         XCTAssertEqual(store.hasMoreByConversation["main"], true)
         XCTAssertEqual(store.oldestSeqByConversation["main"], 1)
     }
+
+    @MainActor
+    func testRefreshPromptsDecodesWorkingAndUnknownPromptRoles() async throws {
+        let session = MockWebSocketSession { command, _ in
+            guard command == "get_prompts" else {
+                return .object([:])
+            }
+            return .object([
+                "maxContentBytes": .int(262_144),
+                "prompts": .array([
+                    .object([
+                        "role": .string("soul"),
+                        "filename": .string("SOUL.md"),
+                        "status": .string("available"),
+                        "entry": .object([
+                            "exists": .bool(true),
+                            "type": .string("file"),
+                            "modifiedAt": .string("2026-12-20T00:00:00.000Z"),
+                        ]),
+                        "target": .object([
+                            "state": .string("file"),
+                            "sizeBytes": .int(10),
+                            "modifiedAt": .string("2026-12-20T00:00:00.000Z"),
+                        ]),
+                        "content": .string("# Soul"),
+                    ]),
+                    .object([
+                        "role": .string("working"),
+                        "filename": .string("memory/_working.md"),
+                        "status": .string("available"),
+                        "entry": .object([
+                            "exists": .bool(true),
+                            "type": .string("file"),
+                            "modifiedAt": .string("2026-12-20T01:00:00.000Z"),
+                        ]),
+                        "target": .object([
+                            "state": .string("file"),
+                            "sizeBytes": .int(14),
+                            "modifiedAt": .string("2026-12-20T01:00:00.000Z"),
+                        ]),
+                        "content": .string("# Working Note"),
+                    ]),
+                    .object([
+                        "role": .string("recent"),
+                        "filename": .string("memory/_recent.md"),
+                        "status": .string("missing"),
+                        "entry": .object([
+                            "exists": .bool(false),
+                            "type": .string("missing"),
+                            "modifiedAt": .null,
+                        ]),
+                        "target": .object([
+                            "state": .string("missing"),
+                            "sizeBytes": .null,
+                            "modifiedAt": .null,
+                        ]),
+                        "content": .null,
+                    ]),
+                ]),
+            ])
+        }
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 1
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+
+        await store.refreshPrompts()
+
+        XCTAssertNil(store.lastError)
+        XCTAssertEqual(store.prompts?.maxContentBytes, 262_144)
+        XCTAssertEqual(
+            store.prompts?.prompts.map(\.role),
+            [.soul, .working, .unknown("recent")]
+        )
+        XCTAssertEqual(store.prompts?.prompts[1].filename, "memory/_working.md")
+        XCTAssertEqual(store.prompts?.prompts[1].content, "# Working Note")
+
+        let encoded = try JSONEncoder().encode(store.prompts)
+        let decoded = try JSONDecoder().decode(WorkspacePromptSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded, store.prompts)
+    }
 }
 
 private actor MockCommandRecorder {

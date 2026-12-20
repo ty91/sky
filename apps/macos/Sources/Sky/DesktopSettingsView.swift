@@ -544,9 +544,14 @@ private struct AgentSettingsSectionView: View {
 private struct PromptsSettingsSectionView: View {
     @ObservedObject var store: SkyAppStore
     @State private var selectedRole: WorkspacePromptRole = .soul
+    @State private var isLoading = false
 
     private var prompts: [WorkspacePromptEntry] {
         store.prompts?.prompts ?? []
+    }
+
+    private var displayedRoles: [WorkspacePromptRole] {
+        prompts.isEmpty ? WorkspacePromptRole.allCases : prompts.map(\.role)
     }
 
     private var selectedPrompt: WorkspacePromptEntry? {
@@ -556,9 +561,9 @@ private struct PromptsSettingsSectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                ForEach(WorkspacePromptRole.allCases, id: \.self) { role in
-                    let isSelected = selectedRole == role
-                    Button(filename(for: role)) {
+                ForEach(displayedRoles, id: \.self) { role in
+                    let isSelected = (selectedPrompt?.role ?? selectedRole) == role
+                    Button(label(for: role)) {
                         selectedRole = role
                     }
                     .buttonStyle(SkyPillButtonStyle(prominent: isSelected))
@@ -567,11 +572,12 @@ private struct PromptsSettingsSectionView: View {
                 Spacer()
 
                 Button {
-                    Task { await store.refreshPrompts() }
+                    Task { await reloadPrompts() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(SkyPillButtonStyle())
+                .disabled(isLoading)
             }
 
             SkyCard(padding: 18) {
@@ -601,7 +607,7 @@ private struct PromptsSettingsSectionView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
-                } else {
+                } else if isLoading {
                     HStack {
                         Spacer()
                         ProgressView()
@@ -609,25 +615,33 @@ private struct PromptsSettingsSectionView: View {
                         Spacer()
                     }
                     .padding(.vertical, 24)
+                } else {
+                    HStack {
+                        Text("프롬프트 없음")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(SkyPalette.secondaryInk)
+                        Spacer()
+                    }
                 }
             }
         }
         .task {
-            await store.refreshPrompts()
+            await reloadPrompts()
         }
     }
 
-    private func filename(for role: WorkspacePromptRole) -> String {
-        switch role {
-        case .soul:
-            return "SOUL.md"
-        case .agents:
-            return "AGENTS.md"
-        case .user:
-            return "USER.md"
-        case .memory:
-            return "MEMORY.md"
+    private func reloadPrompts() async {
+        isLoading = true
+        defer { isLoading = false }
+        await store.refreshPrompts()
+    }
+
+    private func label(for role: WorkspacePromptRole) -> String {
+        if case .unknown = role,
+           let filename = prompts.first(where: { $0.role == role })?.filename {
+            return filename
         }
+        return role.defaultFilename
     }
 }
 
