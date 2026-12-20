@@ -844,4 +844,45 @@ final class SkyKitTests: XCTestCase {
         try store.clear()
         XCTAssertNil(try store.loadCredentials())
     }
+
+    func testConnectionProfileStoreMultipleProfiles() throws {
+        let suiteName = "dev.ty91.sky.profiles.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SkyConnectionProfileStore(
+            defaults: defaults,
+            secretStore: InMemorySecretStore()
+        )
+        let first = SkyConnectionProfile(
+            endpoint: "http://100.64.0.10:4815",
+            hostId: "host-1",
+            hostname: "mini.local",
+            deviceId: "dev-1",
+            tokenKey: "sky.host.bearerToken.host-1"
+        )
+        let second = SkyConnectionProfile(
+            endpoint: "http://100.64.0.20:4815",
+            hostId: "host-2",
+            hostname: "studio.local",
+            deviceId: "dev-2",
+            tokenKey: "sky.host.bearerToken.host-2"
+        )
+
+        try store.saveProfile(first, token: "tok-1", makeActive: true)
+        try store.saveProfile(second, token: "tok-2", makeActive: true)
+
+        XCTAssertEqual(store.loadAllProfiles().count, 2)
+        XCTAssertEqual(store.loadProfile(), second)
+        XCTAssertEqual(try store.loadToken(for: first), "tok-1")
+        XCTAssertEqual(try store.loadToken(for: second), "tok-2")
+
+        try store.activateProfile(first)
+        XCTAssertEqual(store.loadProfile(), first)
+
+        try store.removeProfile(id: first.id)
+        XCTAssertEqual(store.loadAllProfiles(), [second])
+        XCTAssertEqual(store.loadProfile(), second)
+        XCTAssertNil(try store.loadToken(for: first))
+    }
 }

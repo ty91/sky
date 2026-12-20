@@ -34,6 +34,7 @@ public final class SkyAppStore: ObservableObject {
     @Published public private(set) var latestPairingGrant: PairingCodeGrant?
     @Published public var lastError: String?
     @Published public private(set) var currentProfile: SkyConnectionProfile?
+    @Published public private(set) var savedProfiles: [SkyConnectionProfile] = []
 
     public var onTurnCompletedNotification: ((ConversationSummary, ChatMessage) -> Void)?
 
@@ -64,6 +65,7 @@ public final class SkyAppStore: ObservableObject {
         self.profileStore = profileStore
         self.localCache = localCache
         self.currentProfile = profileStore.loadProfile()
+        self.savedProfiles = profileStore.loadAllProfiles()
     }
 
     public var isConnected: Bool {
@@ -99,11 +101,58 @@ public final class SkyAppStore: ObservableObject {
             return
         }
         currentProfile = credentials.profile
+        savedProfiles = profileStore.loadAllProfiles()
         await connect(
             endpoint: credentials.profile.endpoint,
             token: credentials.token,
             expectedHostId: credentials.profile.hostId
         )
+    }
+
+    public func connectProfile(_ profile: SkyConnectionProfile) async {
+        guard let token = try? profileStore.loadToken(for: profile), !token.isEmpty else {
+            lastError = SkyClientError.unauthorized.localizedDescription
+            connectionState = .error(SkyClientError.unauthorized.localizedDescription)
+            return
+        }
+        try? profileStore.activateProfile(profile)
+        resetWorkspaceState()
+        currentProfile = profile
+        savedProfiles = profileStore.loadAllProfiles()
+        await connect(
+            endpoint: profile.endpoint,
+            token: token,
+            expectedHostId: profile.hostId
+        )
+    }
+
+    public func forgetProfile(_ profile: SkyConnectionProfile) {
+        let wasActive = currentProfile?.id == profile.id
+        if wasActive {
+            disconnect()
+            resetWorkspaceState()
+        }
+        try? profileStore.removeProfile(id: profile.id)
+        currentProfile = profileStore.loadProfile()
+        savedProfiles = profileStore.loadAllProfiles()
+    }
+
+    public func resetWorkspaceState() {
+        conversations = []
+        selectedConversationId = nil
+        messagesByConversation = [:]
+        hasMoreByConversation = [:]
+        oldestSeqByConversation = [:]
+        activeTurns = [:]
+        streamingTextByConversation = [:]
+        daemonStatus = nil
+        scheduledJobs = []
+        configuration = nil
+        prompts = nil
+        diagnostics = nil
+        devices = []
+        logs = []
+        latestPairingGrant = nil
     }
 
     public func connect(endpoint: String, token: String, expectedHostId: String? = nil) async {
@@ -146,14 +195,18 @@ public final class SkyAppStore: ObservableObject {
             deviceName: deviceName,
             platform: platform
         )
+        let tokenKey = "sky.host.bearerToken.\(response.hostId)"
         let profile = SkyConnectionProfile(
             endpoint: normalizedURL.absoluteString,
             hostId: response.hostId,
             hostname: response.hostname,
-            deviceId: response.device.id
+            deviceId: response.device.id,
+            tokenKey: tokenKey
         )
-        try profileStore.save(profile: profile, token: response.token)
+        try profileStore.saveProfile(profile, token: response.token, makeActive: true)
+        resetWorkspaceState()
         currentProfile = profile
+        savedProfiles = profileStore.loadAllProfiles()
         await connect(
             endpoint: normalizedURL.absoluteString,
             token: response.token,
@@ -181,22 +234,9 @@ public final class SkyAppStore: ObservableObject {
     public func disconnectAndForgetProfile() {
         disconnect()
         try? profileStore.clear()
-        currentProfile = nil
-        conversations = []
-        selectedConversationId = nil
-        messagesByConversation = [:]
-        hasMoreByConversation = [:]
-        oldestSeqByConversation = [:]
-        activeTurns = [:]
-        streamingTextByConversation = [:]
-        daemonStatus = nil
-        scheduledJobs = []
-        configuration = nil
-        prompts = nil
-        diagnostics = nil
-        devices = []
-        logs = []
-        latestPairingGrant = nil
+        currentProfile = profileStore.loadProfile()
+        savedProfiles = profileStore.loadAllProfiles()
+        resetWorkspaceState()
     }
 
     public func handleForegroundWakeup() async {

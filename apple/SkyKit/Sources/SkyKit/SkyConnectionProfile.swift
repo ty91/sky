@@ -91,12 +91,19 @@ public enum SkyEndpointNormalizer {
     }
 }
 
-public struct SkyConnectionProfile: Codable, Sendable, Equatable, Hashable {
+public struct SkyConnectionProfile: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let endpoint: String
     public let hostId: String?
     public let hostname: String?
     public let deviceId: String?
     public let tokenKey: String
+
+    public var id: String {
+        if let hostId, !hostId.isEmpty {
+            return hostId
+        }
+        return endpoint
+    }
 
     public init(
         endpoint: String,
@@ -117,15 +124,18 @@ public final class SkyConnectionProfileStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let secretStore: any SkySecretStore
     private let storageKey: String
+    private let savedProfilesKey: String
 
     public init(
         defaults: UserDefaults = .standard,
         secretStore: any SkySecretStore = KeychainSecretStore(),
-        storageKey: String = "dev.ty91.sky.connectionProfile"
+        storageKey: String = "dev.ty91.sky.connectionProfile",
+        savedProfilesKey: String = "dev.ty91.sky.savedConnectionProfiles"
     ) {
         self.defaults = defaults
         self.secretStore = secretStore
         self.storageKey = storageKey
+        self.savedProfilesKey = savedProfilesKey
     }
 
     public func loadProfile() -> SkyConnectionProfile? {
@@ -133,6 +143,18 @@ public final class SkyConnectionProfileStore: @unchecked Sendable {
             return nil
         }
         return try? JSONDecoder().decode(SkyConnectionProfile.self, from: data)
+    }
+
+    public func loadAllProfiles() -> [SkyConnectionProfile] {
+        var list: [SkyConnectionProfile] = []
+        if let data = defaults.data(forKey: savedProfilesKey),
+           let decoded = try? JSONDecoder().decode([SkyConnectionProfile].self, from: data) {
+            list = decoded
+        }
+        if let active = loadProfile(), !list.contains(where: { $0.id == active.id }) {
+            list.insert(active, at: 0)
+        }
+        return list
     }
 
     public func loadToken(for profile: SkyConnectionProfile) throws -> String? {
@@ -150,14 +172,56 @@ public final class SkyConnectionProfileStore: @unchecked Sendable {
     }
 
     public func save(profile: SkyConnectionProfile, token: String) throws {
+        try saveProfile(profile, token: token, makeActive: true)
+    }
+
+    public func saveProfile(_ profile: SkyConnectionProfile, token: String, makeActive: Bool = true) throws {
         try secretStore.set(key: profile.tokenKey, value: token)
-        let data = try JSONEncoder().encode(profile)
-        defaults.set(data, forKey: storageKey)
+        var profiles = loadAllProfiles()
+        if let existingIndex = profiles.firstIndex(where: { $0.id == profile.id || $0.endpoint == profile.endpoint }) {
+            let previous = profiles[existingIndex]
+            if previous.tokenKey != profile.tokenKey {
+                try? secretStore.delete(key: previous.tokenKey)
+            }
+            profiles[existingIndex] = profile
+        } else {
+            profiles.append(profile)
+        }
+        let listData = try JSONEncoder().encode(profiles)
+        defaults.set(listData, forKey: savedProfilesKey)
+        if makeActive {
+            let activeData = try JSONEncoder().encode(profile)
+            defaults.set(activeData, forKey: storageKey)
+        }
+    }
+
+    public func activateProfile(_ profile: SkyConnectionProfile) throws {
+        let activeData = try JSONEncoder().encode(profile)
+        defaults.set(activeData, forKey: storageKey)
+    }
+
+    public func removeProfile(id: String) throws {
+        var profiles = loadAllProfiles()
+        let removed = profiles.filter { $0.id == id }
+        profiles.removeAll { $0.id == id }
+        for item in removed {
+            try? secretStore.delete(key: item.tokenKey)
+        }
+        let listData = try JSONEncoder().encode(profiles)
+        defaults.set(listData, forKey: savedProfilesKey)
+        if let active = loadProfile(), active.id == id {
+            if let next = profiles.first {
+                let activeData = try JSONEncoder().encode(next)
+                defaults.set(activeData, forKey: storageKey)
+            } else {
+                defaults.removeObject(forKey: storageKey)
+            }
+        }
     }
 
     public func clear() throws {
         if let profile = loadProfile() {
-            try secretStore.delete(key: profile.tokenKey)
+            try removeProfile(id: profile.id)
         }
         defaults.removeObject(forKey: storageKey)
     }
