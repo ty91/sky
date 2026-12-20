@@ -9,7 +9,7 @@ import { createScheduledJobScheduler } from '../dist/scheduler/loop.js';
 import { openScheduledJobStore } from '../dist/scheduler/store.js';
 import { createNativeSchedulerHarness } from './helpers/scheduler.mjs';
 
-test('next Monday 09:00 KST reminder survives restart and creates a scheduled conversation', async () => {
+test('next Monday 09:00 KST reminder survives restart and delivers to the main conversation', async () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'sky-reminder-e2e-'));
   const dbPath = path.join(directory, 'sky.db');
   let store = openScheduledJobStore(dbPath);
@@ -60,13 +60,19 @@ test('next Monday 09:00 KST reminder survives restart and creates a scheduled co
 
     const runs = store.listRuns('international-license');
     assert.equal(runs.length, 1);
-    const conversation = harness.store.get(runs[0].conversationId);
-    assert.equal(conversation?.source, 'scheduled');
-    assert.equal(conversation?.title, '국제운전면허증 신청');
-    const messages = harness.store.listMessages(runs[0].conversationId).messages;
+    assert.equal(harness.store.get(runs[0].conversationId), undefined);
+    const main = harness.store.getMainConversation();
+    assert.equal(main.kind, 'main');
+    const messages = harness.store.listMessages(main.id).messages;
     assert.deepEqual(
-      messages.map(({ role, content }) => ({ role, content })),
-      [{ role: 'assistant', content: '국제운전면허증 발급을 신청할 시간입니다.' }],
+      messages.map(({ role, origin, content }) => ({ role, origin, content })),
+      [
+        {
+          role: 'assistant',
+          origin: 'proactive',
+          content: '국제운전면허증 발급을 신청할 시간입니다.',
+        },
+      ],
     );
     assert.equal(store.list()[0].status, 'done');
     assert.equal(store.list()[0].runCount, 1);

@@ -4,6 +4,7 @@ import type {
   ChatMessageRecord,
   ConversationAttachmentRecord,
   ConversationListItem,
+  ConversationSegmentRecord,
 } from '../conversation/types.js';
 
 export const HOST_PROTOCOL_VERSION = 1 as const;
@@ -68,8 +69,20 @@ export type ActiveTurnSummary = {
   tools: ActiveToolActivity[];
 };
 
+export type ActiveSegmentSummary = {
+  id: string;
+  segmentIndex: number;
+  turnCount: number;
+  lastInputTokens: number;
+  lastCacheReadTokens: number;
+  lastCacheWriteTokens: number;
+  startedAt: number;
+  lastTurnAt?: number;
+};
+
 export type ShellConversationItem = ConversationListItem & {
   activeTurn?: ActiveTurnSummary;
+  activeSegment?: ActiveSegmentSummary;
 };
 
 export type SerializedHostEvent =
@@ -94,6 +107,22 @@ export function toActiveTurnSummary(activeTurn: ActiveTurnState | undefined): Ac
     assistantMessageId: activeTurn.assistantMessageId,
     startedAt: activeTurn.startedAt,
     tools: activeTurn.tools.map((tool) => ({ ...tool })),
+  };
+}
+
+export function toActiveSegmentSummary(
+  segment: ConversationSegmentRecord | undefined,
+): ActiveSegmentSummary | undefined {
+  if (!segment) return undefined;
+  return {
+    id: segment.id,
+    segmentIndex: segment.segmentIndex,
+    turnCount: segment.turnCount,
+    lastInputTokens: segment.lastInputTokens,
+    lastCacheReadTokens: segment.lastCacheReadTokens,
+    lastCacheWriteTokens: segment.lastCacheWriteTokens,
+    startedAt: segment.createdAt,
+    ...(segment.lastTurnAt !== undefined ? { lastTurnAt: segment.lastTurnAt } : {}),
   };
 }
 
@@ -163,16 +192,22 @@ export function serializeHostEvent(
     listAttachmentsForMessage(messageId: string): ConversationAttachmentRecord[];
     getAttachment(attachmentId: string): ConversationAttachmentRecord | undefined;
     getActiveTurn(conversationId: string): ActiveTurnState | undefined;
+    getActiveSegment?(conversationId: string): ConversationSegmentRecord | undefined;
   },
 ): SerializedHostEvent {
   switch (event.type) {
     case 'conversation_upserted': {
       const activeTurn = toActiveTurnSummary(helpers.getActiveTurn(event.conversation.id));
+      const activeSegment = toActiveSegmentSummary(
+        helpers.getActiveSegment?.(event.conversation.id),
+      );
       return {
         type: 'conversation_upserted',
-        conversation: activeTurn
-          ? { ...event.conversation, activeTurn }
-          : { ...event.conversation },
+        conversation: {
+          ...event.conversation,
+          ...(activeTurn ? { activeTurn } : {}),
+          ...(activeSegment ? { activeSegment } : {}),
+        },
       };
     }
     case 'message_created':

@@ -3,9 +3,25 @@ import type { AgentSessionFactory } from '../agents/backend/types.js';
 
 export type ConversationSource = 'app' | 'slack_dm' | 'scheduled';
 
+export type ConversationKind = 'main' | 'side';
+
+export type MemoryPolicy = 'include' | 'exclude';
+
 export type ChatMessageRole = 'user' | 'assistant' | 'system';
 
+export type ChatMessageOrigin = 'user' | 'assistant' | 'proactive' | 'promoted' | 'system';
+
 export type ChatMessageStatus = 'streaming' | 'completed' | 'interrupted' | 'failed';
+
+export type ConversationSegmentStatus = 'active' | 'rolled_over' | 'closed';
+
+export type MainPendingDeltaKind =
+  | 'proactive_delivered'
+  | 'side_chat_promoted'
+  | 'task_completed'
+  | 'memory_updated';
+
+export type MessageSearchScope = 'all' | 'main' | 'side';
 
 export type ConversationLink = {
   provider: string;
@@ -16,6 +32,10 @@ export type ConversationRecord = {
   id: string;
   title?: string;
   source: ConversationSource;
+  kind: ConversationKind;
+  memoryPolicy: MemoryPolicy;
+  parentMessageId?: string;
+  pinnedAt?: number;
   model?: string;
   archivedAt?: number;
   lastMessageAt?: number;
@@ -29,6 +49,10 @@ export type CreateConversationOptions = {
   id?: string;
   title?: string;
   source?: ConversationSource;
+  kind?: ConversationKind;
+  memoryPolicy?: MemoryPolicy;
+  parentMessageId?: string;
+  pinnedAt?: number;
   model?: string;
   link?: ConversationLink;
   createdAt?: number;
@@ -39,10 +63,13 @@ export type ConversationPatch = {
   model?: string | null;
   archivedAt?: number | null;
   source?: ConversationSource;
+  memoryPolicy?: MemoryPolicy;
+  pinnedAt?: number | null;
 };
 
 export type ConversationListOptions = {
   includeArchived?: boolean;
+  kind?: ConversationKind;
   limit?: number;
 };
 
@@ -61,6 +88,7 @@ export type ChatMessageRecord = {
   turnId?: string;
   commandId?: string;
   role: ChatMessageRole;
+  origin?: ChatMessageOrigin;
   status: ChatMessageStatus;
   content: string;
   externalId?: string;
@@ -74,11 +102,114 @@ export type AppendMessageInput = {
   turnId?: string;
   commandId?: string;
   role: ChatMessageRole;
+  origin?: ChatMessageOrigin;
   status?: ChatMessageStatus;
   content: string;
   externalId?: string;
   createdAt?: number;
   updatedAt?: number;
+};
+
+export type ConversationSegmentRecord = {
+  id: string;
+  conversationId: string;
+  segmentIndex: number;
+  backend: string;
+  sessionId: string;
+  resumeRef?: string;
+  model: string;
+  status: ConversationSegmentStatus;
+  startSeq: number;
+  endSeq?: number;
+  turnCount: number;
+  lastInputTokens: number;
+  lastCacheReadTokens: number;
+  lastCacheWriteTokens: number;
+  handoffSummary?: string;
+  lastTurnAt?: number;
+  createdAt: number;
+  closedAt?: number;
+};
+
+export type CreateSegmentInput = {
+  id?: string;
+  conversationId: string;
+  segmentIndex?: number;
+  backend: string;
+  sessionId: string;
+  resumeRef?: string;
+  model: string;
+  status?: ConversationSegmentStatus;
+  startSeq: number;
+  turnCount?: number;
+  lastInputTokens?: number;
+  lastCacheReadTokens?: number;
+  lastCacheWriteTokens?: number;
+  handoffSummary?: string;
+  lastTurnAt?: number;
+  createdAt?: number;
+};
+
+export type UpdateSegmentPatch = {
+  sessionId?: string;
+  resumeRef?: string | null;
+  model?: string;
+  status?: ConversationSegmentStatus;
+  endSeq?: number | null;
+  turnCount?: number;
+  lastInputTokens?: number;
+  lastCacheReadTokens?: number;
+  lastCacheWriteTokens?: number;
+  handoffSummary?: string | null;
+  lastTurnAt?: number | null;
+  closedAt?: number | null;
+};
+
+export type CloseSegmentPatch = {
+  status?: Extract<ConversationSegmentStatus, 'rolled_over' | 'closed'>;
+  endSeq?: number;
+  handoffSummary?: string;
+  closedAt?: number;
+};
+
+export type MainPendingDeltaRecord = {
+  id: string;
+  kind: MainPendingDeltaKind;
+  sourceId?: string;
+  summary: string;
+  createdAt: number;
+  consumedSegmentId?: string;
+  consumedAt?: number;
+};
+
+export type EnqueueMainDeltaInput = {
+  id?: string;
+  kind: MainPendingDeltaKind;
+  sourceId?: string;
+  summary: string;
+  createdAt?: number;
+};
+
+export type MessageSearchOptions = {
+  query: string;
+  scope?: MessageSearchScope;
+  conversationId?: string;
+  limit?: number;
+};
+
+export type MessageSearchResult = {
+  message: ChatMessageRecord;
+  conversationId: string;
+  conversationKind: ConversationKind;
+  conversationTitle?: string;
+  snippet: string;
+};
+
+export type ListMessagesForMemoryOptions = {
+  afterSeq?: number;
+  startTime?: number;
+  endTime?: number;
+  limit?: number;
 };
 
 export type UpdateMessagePatch = {
@@ -153,6 +284,8 @@ export type ConversationSummary = PersistedSession & {
 
 export interface ConversationStore {
   getHostId(): string;
+  ensureMainConversation(): ConversationRecord;
+  getMainConversation(): ConversationRecord;
   create(options?: CreateConversationOptions): ConversationRecord;
   get(id: string): ConversationRecord | undefined;
   listConversations(options?: ConversationListOptions): ConversationListItem[];
@@ -170,6 +303,8 @@ export interface ConversationStore {
   updateMessage(id: string, patch: UpdateMessagePatch): ChatMessageRecord | undefined;
   getMessageByCommandId(conversationId: string, commandId: string): ChatMessageRecord | undefined;
   listMessages(conversationId: string, options?: ListMessagesOptions): ListMessagesPage;
+  listMessagesForMemory(options?: ListMessagesForMemoryOptions): ChatMessageRecord[];
+  searchMessages(options: MessageSearchOptions): MessageSearchResult[];
   latestSeq(): number;
   countMessages(conversationId: string): number;
   replaceImportedMessages(conversationId: string, messages: ImportedMessageInput[]): number;
@@ -178,6 +313,14 @@ export interface ConversationStore {
   listAttachmentsForConversation(conversationId: string): ConversationAttachmentRecord[];
   listAttachmentsForMessage(messageId: string): ConversationAttachmentRecord[];
   attachToMessage(attachmentIds: string[], messageId: string): void;
+  getActiveSegment(conversationId: string, backend?: string): ConversationSegmentRecord | undefined;
+  listSegments(conversationId: string, limit?: number): ConversationSegmentRecord[];
+  createSegment(input: CreateSegmentInput): ConversationSegmentRecord;
+  updateSegment(id: string, patch: UpdateSegmentPatch): ConversationSegmentRecord | undefined;
+  closeSegment(id: string, patch?: CloseSegmentPatch): ConversationSegmentRecord | undefined;
+  enqueueMainDelta(input: EnqueueMainDeltaInput): MainPendingDeltaRecord;
+  listUnconsumedMainDeltas(): MainPendingDeltaRecord[];
+  consumeMainDeltas(ids: string[], segmentId: string): number;
   close(): void;
 }
 

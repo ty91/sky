@@ -8,8 +8,14 @@ import {
   type ConversationService,
   type MessageDispatchMode,
 } from '../conversation/service.js';
-import { UnknownConversationError } from '../conversation/store.js';
-import type { ConversationPatch, ConversationSource } from '../conversation/types.js';
+import { MainConversationProtectedError, UnknownConversationError } from '../conversation/store.js';
+import type {
+  ConversationListItem,
+  ConversationPatch,
+  ConversationSource,
+  MemoryPolicy,
+  MessageSearchScope,
+} from '../conversation/types.js';
 import { ControlError, type DaemonControl } from './control.js';
 import type { HostAuthStore } from './host-auth.js';
 import {
@@ -20,6 +26,7 @@ import {
   serializeHostEvent,
   serializeQueuedMessage,
   serializeQueuedMessages,
+  toActiveSegmentSummary,
   toActiveTurnSummary,
   type HostIdentity,
   type PairedDevice,
@@ -157,6 +164,22 @@ function parseOptionalDispatchMode(value: unknown): MessageDispatchMode | undefi
   throw new ControlError('invalid_request', { field: 'mode' });
 }
 
+function parseOptionalMemoryPolicy(value: unknown): MemoryPolicy | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'include' || value === 'exclude') {
+    return value;
+  }
+  throw new ControlError('invalid_request', { field: 'memoryPolicy' });
+}
+
+function parseOptionalSearchScope(value: unknown): MessageSearchScope | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'all' || value === 'main' || value === 'side') {
+    return value;
+  }
+  throw new ControlError('invalid_request', { field: 'scope' });
+}
+
 function toCommandError(error: unknown): CommandErrorPayload {
   if (error instanceof ControlError) {
     return {
@@ -168,6 +191,12 @@ function toCommandError(error: unknown): CommandErrorPayload {
   if (error instanceof UnknownConversationError) {
     return {
       code: 'conversation_not_found',
+      message: error.message,
+    };
+  }
+  if (error instanceof MainConversationProtectedError) {
+    return {
+      code: 'main_conversation_protected',
       message: error.message,
     };
   }
@@ -236,6 +265,19 @@ export function createHostWebSocketHandler(
     }
   };
 
+  const toShellConversationItem = (
+    service: ConversationService,
+    conversation: ConversationListItem,
+  ): ShellConversationItem => {
+    const activeTurn = toActiveTurnSummary(service.getActiveTurn(conversation.id));
+    const activeSegment = toActiveSegmentSummary(service.getActiveSegment(conversation.id));
+    return {
+      ...conversation,
+      ...(activeTurn ? { activeTurn } : {}),
+      ...(activeSegment ? { activeSegment } : {}),
+    };
+  };
+
   const unsubscribeEventBus = eventBus.subscribe((event) => {
     if (clients.size === 0) return;
     const service = getConversationService();
@@ -244,6 +286,7 @@ export function createHostWebSocketHandler(
         service ? service.listAttachmentsForMessage(messageId) : [],
       getAttachment: (attachmentId) => service?.getAttachment(attachmentId),
       getActiveTurn: (conversationId) => service?.getActiveTurn(conversationId),
+      getActiveSegment: (conversationId) => service?.getActiveSegment(conversationId),
     });
 
     const isShellEvent = SHELL_EVENT_TYPES.has(event.type);
@@ -277,11 +320,14 @@ export function createHostWebSocketHandler(
     const service = getConversationService();
     const includeArchived = frame.includeArchived === true;
     const conversations: ShellConversationItem[] = service
-      ? service.listConversations({ includeArchived }).map((conversation) => {
-          const activeTurn = toActiveTurnSummary(service.getActiveTurn(conversation.id));
-          return activeTurn ? { ...conversation, activeTurn } : { ...conversation };
-        })
+      ? service
+          .listConversations({ includeArchived })
+          .map((conversation) => toShellConversationItem(service, conversation))
       : [];
+    const mainConversation: ShellConversationItem | null =
+      conversations.find((item) => item.kind === 'main') ??
+      (service ? toShellConversationItem(service, service.getMainConversation()) : null);
+    const sideChats: ShellConversationItem[] = conversations.filter((item) => item.kind === 'side');
     const status = await control.execute({ type: 'status' });
     let scheduledJobs: unknown[] = [];
     try {
@@ -295,7 +341,10 @@ export function createHostWebSocketHandler(
     sendJson(client.ws, {
       type: 'shell_snapshot',
       latestSeq: service ? service.latestSeq() : 0,
+      mainConversation,
+      sideChats,
       conversations,
+      activeTasks: [],
       status,
       scheduledJobs,
     });
@@ -416,6 +465,77 @@ export function createHostWebSocketHandler(
           ...(model !== undefined ? { model } : {}),
           ...(source !== undefined ? { source } : {}),
         });
+      }
+
+      case 'create_side_chat': {
+        const service = requireConversationService();
+        const title = parseOptionalString(payload.title, 'title');
+        const model = parseOptionalString(payload.model, 'model');
+        const parentMessageId = parseOptionalString(payload.parentMessageId, 'parentMessageId');
+        const memoryPolicy = parseOptionalMemoryPolicy(payload.memoryPolicy);
+        let pinnedAt: number | undefined;
+        if (payload.pinned !== undefined) {
+          if (typeof payload.pinned !== 'boolean') {
+            throw new ControlError('invalid_request', { field: 'pinned' });
+          }
+          if (payload.pinned) {
+            pinnedAt = Date.now();
+          }
+        }
+        return service.createSideChat({
+          ...(title !== undefined ? { title } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(parentMessageId !== undefined ? { parentMessageId } : {}),
+          ...(memoryPolicy !== undefined ? { memoryPolicy } : {}),
+          ...(pinnedAt !== undefined ? { pinnedAt } : {}),
+        });
+      }
+
+      case 'promote_side_chat': {
+        const service = requireConversationService();
+        const conversationId = parseRequiredString(payload.conversationId, 'conversationId');
+        const summary = parseOptionalString(payload.summary, 'summary');
+        const promoted = service.promoteSideChatToMain(conversationId, summary);
+        return {
+          mainMessage: serializeChatMessage(
+            promoted.mainMessage,
+            service.listAttachmentsForMessage(promoted.mainMessage.id),
+          ),
+          delta: promoted.delta,
+        };
+      }
+
+      case 'search_messages': {
+        const service = requireConversationService();
+        const query = parseRequiredString(payload.query, 'query');
+        const scope = parseOptionalSearchScope(payload.scope);
+        const conversationId = parseOptionalString(payload.conversationId, 'conversationId');
+        const limit = parseOptionalNonNegativeInt(payload.limit, 'limit');
+        const results = service.searchMessages({
+          query,
+          ...(scope !== undefined ? { scope } : {}),
+          ...(conversationId !== undefined ? { conversationId } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        return {
+          results: results.map((entry) => ({
+            ...entry,
+            message: serializeChatMessage(
+              entry.message,
+              service.listAttachmentsForMessage(entry.message.id),
+            ),
+          })),
+        };
+      }
+
+      case 'rollover_main_segment': {
+        const service = requireConversationService();
+        const reason = parseOptionalString(payload.reason, 'reason');
+        const rolled = await service.rolloverMainSegment(reason);
+        return {
+          rolledOver: true,
+          ...(rolled.closedSegment ? { closedSegment: rolled.closedSegment } : {}),
+        };
       }
 
       case 'send_message': {
@@ -572,6 +692,14 @@ export function createHostWebSocketHandler(
           }
           patch.archivedAt = payload.archived ? Date.now() : null;
         }
+        if (payload.pinned !== undefined) {
+          if (typeof payload.pinned !== 'boolean') {
+            throw new ControlError('invalid_request', { field: 'pinned' });
+          }
+          patch.pinnedAt = payload.pinned ? Date.now() : null;
+        }
+        const memoryPolicy = parseOptionalMemoryPolicy(payload.memoryPolicy);
+        if (memoryPolicy !== undefined) patch.memoryPolicy = memoryPolicy;
         return service.updateConversation(conversationId, patch);
       }
 

@@ -357,19 +357,20 @@ test('createNativeScheduledDispatcher runs proactive turns, reports failures, an
 
     await dispatcher.dispatch(claimed);
 
-    const conv = service.getConversation(claimed.run.conversationId);
-    assert.equal(conv?.source, 'scheduled');
-    assert.equal(conv?.title, '여권 챙기기');
-    const msgs = service.listMessages(claimed.run.conversationId).messages;
+    const main = service.getMainConversation();
+    assert.equal(service.getConversation(claimed.run.conversationId), undefined);
+    const msgs = service.listMessages(main.id).messages;
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].role, 'assistant');
+    assert.equal(msgs[0].origin, 'proactive');
     assert.equal(msgs[0].content, '여권을 챙기세요!');
     assert.ok(events.some((e) => e.type === 'scheduler_updated'));
 
     await dispatcher.notifyFailure(claimed, new Error('backend timeout'), 3);
-    const afterFailure = service.listMessages(claimed.run.conversationId).messages;
+    const afterFailure = service.listMessages(main.id).messages;
     assert.equal(afterFailure.length, 2);
     assert.equal(afterFailure[1].role, 'system');
+    assert.equal(afterFailure[1].origin, 'proactive');
     assert.match(afterFailure[1].content, /여권 챙기기/);
     assert.match(afterFailure[1].content, /3회 실패/);
     assert.match(afterFailure[1].content, /backend timeout/);

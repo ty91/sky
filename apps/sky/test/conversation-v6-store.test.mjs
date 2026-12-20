@@ -200,10 +200,15 @@ function defineStoreContractTests(name, createStore) {
       );
       assert.equal(afterOne.hasMore, true);
 
-      const listed = store.listConversations();
+      const main = store.getMainConversation();
+      const listed = store.listConversations({ kind: 'side' });
       assert.deepEqual(
         listed.map((item) => item.id),
         [convA.id, convB.id],
+      );
+      assert.deepEqual(
+        store.listConversations().map((item) => item.id),
+        [main.id, convA.id, convB.id],
       );
       assert.equal(listed[0].messageCount, 4);
       assert.equal(listed[0].latestSeq, msg4.seq);
@@ -212,21 +217,21 @@ function defineStoreContractTests(name, createStore) {
       assert.equal(listed[0].lastMessageRole, 'assistant');
 
       store.markRead(convA.id, msg2.seq);
-      assert.equal(store.listConversations()[0].unreadCount, 1);
+      assert.equal(store.listConversations({ kind: 'side' })[0].unreadCount, 1);
 
       store.markRead(convA.id, msg1.seq);
       assert.equal(store.get(convA.id)?.lastReadSeq, msg2.seq);
 
       store.markRead(convA.id, msg4.seq);
-      assert.equal(store.listConversations()[0].unreadCount, 0);
+      assert.equal(store.listConversations({ kind: 'side' })[0].unreadCount, 0);
 
       store.updateConversation(convB.id, { title: 'Renamed B', archivedAt: 9999 });
       assert.deepEqual(
-        store.listConversations().map((item) => item.id),
+        store.listConversations({ kind: 'side' }).map((item) => item.id),
         [convA.id],
       );
       assert.deepEqual(
-        store.listConversations({ includeArchived: true }).map((item) => item.id),
+        store.listConversations({ kind: 'side', includeArchived: true }).map((item) => item.id),
         [convA.id, convB.id],
       );
       assert.equal(store.get(convB.id)?.title, 'Renamed B');

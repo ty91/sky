@@ -176,7 +176,7 @@ test('conversation store keeps conversations, links, and sessions across reopen'
     systemPrompt: 'frozen prompt',
   });
   reopened.close();
-  assert.equal(schemaVersion(dbPath), '6');
+  assert.equal(schemaVersion(dbPath), '7');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -231,16 +231,20 @@ test('conversation store migrates v4 Slack threads, thread models, and scheduled
   assert.equal(store.get(scheduled.conversationId)?.model, undefined);
   store.close();
 
-  assert.equal(schemaVersion(dbPath), '6');
+  assert.equal(schemaVersion(dbPath), '7');
   assert.deepEqual(
-    tableNames(dbPath).filter((name) => name !== 'sqlite_sequence'),
+    tableNames(dbPath).filter(
+      (name) => name !== 'sqlite_sequence' && !name.startsWith('conversation_messages_fts'),
+    ),
     [
       'conversation_attachments',
       'conversation_links',
       'conversation_messages',
+      'conversation_segments',
       'conversation_sessions',
       'conversations',
       'host_meta',
+      'main_pending_deltas',
       'schema_meta',
     ],
   );
@@ -251,7 +255,9 @@ test('conversation store migrates v4 Slack threads, thread models, and scheduled
   assert.equal(reopened.listSessions('claude-agent-sdk').length, 1);
   reopened.close();
   const db = new DatabaseSync(dbPath, { readOnly: true });
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM conversations').get().count, 3);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM conversations').get().count, 4);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM conversations WHERE kind = 'main'").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM conversations WHERE kind = 'side'").get().count, 3);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM conversation_links').get().count, 2);
   db.close();
   rmSync(dir, { recursive: true, force: true });
@@ -304,7 +310,7 @@ test('conversation store migrates v1 session_file records through v4 into conver
     agentName: 'main',
   });
   store.close();
-  assert.equal(schemaVersion(dbPath), '6');
+  assert.equal(schemaVersion(dbPath), '7');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -331,14 +337,14 @@ for (const version of ['2', '3']) {
       agentName: 'main',
     });
     store.close();
-    assert.equal(schemaVersion(dbPath), '6');
+    assert.equal(schemaVersion(dbPath), '7');
     rmSync(dir, { recursive: true, force: true });
   });
 }
 
 test('conversation store refuses an unknown future schema version', () => {
   const { dir, dbPath } = tempDatabase();
-  writeLegacyDatabase(dbPath, "INSERT INTO schema_meta (name, value) VALUES ('conversation_schema_version', '7');");
-  assert.throws(() => openConversationStore(dbPath), /Unsupported conversation schema version: 7/);
+  writeLegacyDatabase(dbPath, "INSERT INTO schema_meta (name, value) VALUES ('conversation_schema_version', '8');");
+  assert.throws(() => openConversationStore(dbPath), /Unsupported conversation schema version: 8/);
   rmSync(dir, { recursive: true, force: true });
 });

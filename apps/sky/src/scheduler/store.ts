@@ -86,7 +86,7 @@ function ensureSchema(db: DatabaseSync): void {
       cron_expr       TEXT,
       timezone        TEXT NOT NULL,
       target_channel  TEXT NOT NULL,
-      thread_strategy TEXT NOT NULL CHECK (thread_strategy = 'new-root'),
+      thread_strategy TEXT NOT NULL DEFAULT 'main' CHECK (thread_strategy IN ('main', 'new-root')),
       delivery_mode   TEXT NOT NULL CHECK (delivery_mode = 'agent'),
       prompt          TEXT NOT NULL,
       status          TEXT NOT NULL CHECK (status IN ('pending', 'running', 'done', 'cancelled', 'failed')),
@@ -112,6 +112,50 @@ function ensureSchema(db: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS scheduled_job_runs_open_idx
       ON scheduled_job_runs (job_id) WHERE finished_at IS NULL;
   `);
+
+  const tableDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_jobs'")
+    .get() as { sql?: string } | undefined;
+  if (tableDef?.sql && tableDef.sql.includes("thread_strategy = 'new-root'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        CREATE TABLE scheduled_jobs_v2 (
+          id              TEXT PRIMARY KEY,
+          title           TEXT NOT NULL,
+          kind            TEXT NOT NULL CHECK (kind IN ('once', 'cron')),
+          next_run_at     INTEGER NOT NULL,
+          cron_expr       TEXT,
+          timezone        TEXT NOT NULL,
+          target_channel  TEXT NOT NULL,
+          thread_strategy TEXT NOT NULL DEFAULT 'main' CHECK (thread_strategy IN ('main', 'new-root')),
+          delivery_mode   TEXT NOT NULL CHECK (delivery_mode = 'agent'),
+          prompt          TEXT NOT NULL,
+          status          TEXT NOT NULL CHECK (status IN ('pending', 'running', 'done', 'cancelled', 'failed')),
+          created_at      INTEGER NOT NULL,
+          last_run_at     INTEGER,
+          run_count       INTEGER NOT NULL DEFAULT 0,
+          last_error      TEXT
+        );
+        INSERT INTO scheduled_jobs_v2
+          (id, title, kind, next_run_at, cron_expr, timezone, target_channel, thread_strategy, delivery_mode, prompt, status, created_at, last_run_at, run_count, last_error)
+        SELECT
+          id, title, kind, next_run_at, cron_expr, timezone, target_channel, thread_strategy, delivery_mode, prompt, status, created_at, last_run_at, run_count, last_error
+        FROM scheduled_jobs;
+        DROP TABLE scheduled_jobs;
+        ALTER TABLE scheduled_jobs_v2 RENAME TO scheduled_jobs;
+        CREATE INDEX IF NOT EXISTS scheduled_jobs_due_idx
+          ON scheduled_jobs (status, next_run_at);
+      `);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON');
+    }
+  }
 }
 
 function toScheduledJobRun(row: ScheduledJobRunRow): ScheduledJobRun {
@@ -261,6 +305,7 @@ export function openScheduledJobStore(
 
   return {
     create(job: NewScheduledJob): ScheduledJob {
+      const threadStrategy = job.threadStrategy ?? 'main';
       handles.createStmt.run(
         job.id,
         job.title,
@@ -269,7 +314,7 @@ export function openScheduledJobStore(
         job.cronExpr ?? null,
         job.timezone,
         job.targetChannel,
-        job.threadStrategy,
+        threadStrategy,
         job.deliveryMode,
         job.prompt,
         job.createdAt,
@@ -277,6 +322,7 @@ export function openScheduledJobStore(
 
       return {
         ...job,
+        threadStrategy,
         cronExpr: job.cronExpr ?? null,
         status: 'pending',
         lastRunAt: null,

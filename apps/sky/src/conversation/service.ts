@@ -16,20 +16,25 @@ import {
   type QueuedMessageRecord,
   type ToolActivityStatus,
 } from './events.js';
-import { UnknownConversationError } from './store.js';
+import { MainConversationProtectedError, UnknownConversationError } from './store.js';
 import type {
+  ChatMessageOrigin,
   ChatMessageRecord,
   ConversationAttachmentRecord,
   ConversationListItem,
   ConversationListOptions,
   ConversationManager,
   ConversationPatch,
+  ConversationSegmentRecord,
   ConversationSource,
   ConversationStore,
   ConversationTurnResult,
   CreateConversationOptions,
   ListMessagesOptions,
   ListMessagesPage,
+  MainPendingDeltaRecord,
+  MessageSearchOptions,
+  MessageSearchResult,
 } from './types.js';
 
 const SAFE_EXTENSION_REGEX = /^\.[a-zA-Z0-9]{1,10}$/;
@@ -112,7 +117,17 @@ export type RunProactiveTurnInput = {
   prompt: string;
   title?: string;
   source?: ConversationSource;
+  origin?: ChatMessageOrigin;
   agent?: AgentConfig;
+};
+
+export type PromoteSideChatResult = {
+  mainMessage: ChatMessageRecord;
+  delta: MainPendingDeltaRecord;
+};
+
+export type RolloverMainSegmentResult = {
+  closedSegment?: ConversationSegmentRecord;
 };
 
 export type RunProactiveTurnResult = {
@@ -154,6 +169,9 @@ export type ConversationService = {
   readonly eventBus: HostEventBus;
   getHostId(): string;
   latestSeq(): number;
+  getMainConversation(): ConversationListItem;
+  listSideChats(options?: Omit<ConversationListOptions, 'kind'>): ConversationListItem[];
+  createSideChat(options?: Omit<CreateConversationOptions, 'kind'>): ConversationListItem;
   listConversations(options?: ConversationListOptions): ConversationListItem[];
   getConversation(id: string): ConversationListItem | undefined;
   createConversation(options?: CreateConversationOptions): ConversationListItem;
@@ -161,6 +179,11 @@ export type ConversationService = {
   deleteConversation(id: string): Promise<boolean>;
   markRead(id: string, seq: number): void;
   listMessages(conversationId: string, options?: ListMessagesOptions): ListMessagesPage;
+  searchMessages(options: MessageSearchOptions): MessageSearchResult[];
+  promoteSideChatToMain(sideChatId: string, summaryOverride?: string): PromoteSideChatResult;
+  getActiveSegment(conversationId: string): ConversationSegmentRecord | undefined;
+  listSegments(conversationId: string, limit?: number): ConversationSegmentRecord[];
+  rolloverMainSegment(reason?: string): Promise<RolloverMainSegmentResult>;
   getActiveTurn(conversationId: string): ActiveTurnState | undefined;
   listQueuedMessages(conversationId: string): QueuedMessageRecord[];
   sendMessage(input: SendMessageInput): SendMessageResult;
@@ -183,8 +206,32 @@ export type ConversationService = {
   readAttachmentData(
     id: string,
   ): { attachment: ConversationAttachmentRecord; data: Buffer } | undefined;
-  appendSystemMessage(conversationId: string, content: string): ChatMessageRecord;
+  appendSystemMessage(
+    conversationId: string,
+    content: string,
+    origin?: ChatMessageOrigin,
+  ): ChatMessageRecord;
 };
+
+function buildSideChatPromotionSummary(
+  title: string | undefined,
+  messages: readonly ChatMessageRecord[],
+): string {
+  const recent = messages
+    .filter((message) => message.content.trim().length > 0)
+    .slice(-6)
+    .map((message) => {
+      const collapsed = message.content.replace(/\s+/g, ' ').trim();
+      const snippet = collapsed.length > 160 ? `${collapsed.slice(0, 159)}…` : collapsed;
+      const speaker =
+        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Assistant' : 'System';
+      return `- ${speaker}: ${snippet}`;
+    });
+  if (recent.length > 0) {
+    return recent.join('\n');
+  }
+  return title?.trim() || 'Side chat';
+}
 
 function sanitizeExtension(filename: string): string {
   const ext = path.extname(path.basename(filename));
@@ -251,6 +298,7 @@ export function createConversationService(
       turnId,
       ...(params.commandId !== undefined ? { commandId: params.commandId } : {}),
       role: 'user',
+      origin: 'user',
       status: 'completed',
       content: params.text,
     });
@@ -277,6 +325,7 @@ export function createConversationService(
       conversationId: params.conversationId,
       turnId,
       role: 'assistant',
+      origin: 'assistant',
       status: 'streaming',
       content: '',
     });
@@ -609,6 +658,20 @@ export function createConversationService(
       return store.latestSeq();
     },
 
+    getMainConversation() {
+      const main = store.ensureMainConversation();
+      return getListItem(main.id)!;
+    },
+
+    listSideChats(listOptions) {
+      return store.listConversations({ ...listOptions, kind: 'side' });
+    },
+
+    createSideChat(createOptions) {
+      const created = store.create({ ...createOptions, kind: 'side' });
+      return publishConversationUpserted(created.id)!;
+    },
+
     listConversations(listOptions) {
       return store.listConversations(listOptions);
     },
@@ -618,7 +681,11 @@ export function createConversationService(
     },
 
     createConversation(createOptions) {
-      const created = store.create(createOptions);
+      if (createOptions?.kind === 'main') {
+        const main = store.ensureMainConversation();
+        return publishConversationUpserted(main.id)!;
+      }
+      const created = store.create({ ...createOptions, kind: 'side' });
       return publishConversationUpserted(created.id)!;
     },
 
@@ -628,6 +695,9 @@ export function createConversationService(
     },
 
     async deleteConversation(id) {
+      if (store.get(id)?.kind === 'main') {
+        throw new MainConversationProtectedError('delete');
+      }
       await conversationManager.close(id);
       const attachments = store.listAttachmentsForConversation(id);
       const deleted = store.deleteConversation(id);
@@ -651,6 +721,67 @@ export function createConversationService(
 
     listMessages(conversationId, listOptions) {
       return store.listMessages(conversationId, listOptions);
+    },
+
+    searchMessages(searchOptions) {
+      return store.searchMessages(searchOptions);
+    },
+
+    promoteSideChatToMain(sideChatId, summaryOverride) {
+      const sideChat = store.get(sideChatId);
+      if (!sideChat) {
+        throw new UnknownConversationError(sideChatId);
+      }
+      if (sideChat.kind === 'main') {
+        throw new Error('Cannot promote the main conversation to itself.');
+      }
+      const main = store.ensureMainConversation();
+      const recent = store.listMessages(sideChatId, { limit: 12 }).messages;
+      const trimmedOverride = summaryOverride?.trim();
+      const summary = trimmedOverride || buildSideChatPromotionSummary(sideChat.title, recent);
+      const label = sideChat.title ? `${sideChat.title} (${sideChat.id})` : sideChat.id;
+      const content = `[Promoted from side chat: ${label}]\n\n${summary}`;
+
+      const mainMessage = store.appendMessage({
+        conversationId: main.id,
+        role: 'assistant',
+        origin: 'promoted',
+        status: 'completed',
+        content,
+      });
+      const delta = store.enqueueMainDelta({
+        kind: 'side_chat_promoted',
+        sourceId: sideChat.id,
+        summary: `${label}: ${summary}`,
+      });
+
+      eventBus.publish({ type: 'message_created', conversationId: main.id, message: mainMessage });
+      publishConversationUpserted(main.id);
+      return { mainMessage, delta };
+    },
+
+    getActiveSegment(conversationId) {
+      return store.getActiveSegment(conversationId);
+    },
+
+    listSegments(conversationId, limit) {
+      return store.listSegments(conversationId, limit);
+    },
+
+    async rolloverMainSegment(reason) {
+      const main = store.ensureMainConversation();
+      const active = store.getActiveSegment(main.id);
+      const latestSeq = store.listMessages(main.id, { limit: 1 }).latestSeq ?? active?.startSeq ?? 0;
+      const closedSegment = active
+        ? store.closeSegment(active.id, {
+            status: 'rolled_over',
+            endSeq: latestSeq,
+            ...(reason !== undefined ? { handoffSummary: reason } : {}),
+          })
+        : undefined;
+      await conversationManager.purge(main.id);
+      publishConversationUpserted(main.id);
+      return closedSegment ? { closedSegment } : {};
     },
 
     getActiveTurn(conversationId) {
@@ -810,10 +941,7 @@ export function createConversationService(
               ...(input.title !== undefined ? { title: input.title } : {}),
             }).id;
       } else {
-        conversationId = store.create({
-          source: input.source ?? 'scheduled',
-          ...(input.title !== undefined ? { title: input.title } : {}),
-        }).id;
+        conversationId = store.ensureMainConversation().id;
       }
 
       publishConversationUpserted(conversationId);
@@ -832,6 +960,7 @@ export function createConversationService(
         conversationId,
         turnId,
         role: 'assistant',
+        origin: input.origin ?? 'proactive',
         status: 'streaming',
         content: '',
       });
@@ -912,10 +1041,11 @@ export function createConversationService(
       };
     },
 
-    appendSystemMessage(conversationId, content) {
+    appendSystemMessage(conversationId, content, origin = 'system') {
       const message = store.appendMessage({
         conversationId,
         role: 'system',
+        origin,
         status: 'completed',
         content,
       });

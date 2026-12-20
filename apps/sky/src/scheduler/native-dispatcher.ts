@@ -6,7 +6,12 @@ import type { ClaimedScheduledJob, ScheduledJob, ScheduledJobStore } from './typ
 export type NativeScheduledDispatcherOptions = {
   conversationService: Pick<
     ConversationService,
-    'eventBus' | 'getConversation' | 'createConversation' | 'runProactiveTurn' | 'appendSystemMessage'
+    | 'eventBus'
+    | 'getMainConversation'
+    | 'getConversation'
+    | 'createConversation'
+    | 'runProactiveTurn'
+    | 'appendSystemMessage'
   >;
   scheduledJobStore?: Pick<ScheduledJobStore, 'listRuns'>;
   agent?: AgentConfig | ((job: ScheduledJob) => AgentConfig);
@@ -16,6 +21,10 @@ function resolveFailureConversationId(
   job: ScheduledJob,
   options: NativeScheduledDispatcherOptions,
 ): string {
+  if (job.threadStrategy !== 'new-root') {
+    return options.conversationService.getMainConversation().id;
+  }
+
   const claimed = job as Partial<ClaimedScheduledJob>;
   const claimedConversationId =
     claimed.run && typeof claimed.run.conversationId === 'string'
@@ -54,11 +63,16 @@ export function createNativeScheduledDispatcher(
     async dispatch(job) {
       const resolvedAgent =
         typeof options.agent === 'function' ? options.agent(job) : options.agent;
+      const targetConversationId =
+        job.threadStrategy === 'new-root'
+          ? job.run.conversationId
+          : conversationService.getMainConversation().id;
       const outcome = await conversationService.runProactiveTurn({
-        conversationId: job.run.conversationId,
+        conversationId: targetConversationId,
         prompt: buildScheduledJobNotice(job),
         title: job.title,
         source: 'scheduled',
+        origin: 'proactive',
         ...(resolvedAgent ? { agent: resolvedAgent } : {}),
       });
       conversationService.eventBus.publish({ type: 'scheduler_updated' });
@@ -76,6 +90,7 @@ export function createNativeScheduledDispatcher(
       conversationService.appendSystemMessage(
         conversationId,
         `리마인더 "${job.title}" 실행이 ${attempts}회 실패했습니다: ${error.message}`,
+        'proactive',
       );
       conversationService.eventBus.publish({ type: 'scheduler_updated' });
     },

@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import type { HostEventBus } from '../conversation/events.js';
 import type { ConversationService } from '../conversation/service.js';
-import { UnknownConversationError } from '../conversation/store.js';
+import { MainConversationProtectedError, UnknownConversationError } from '../conversation/store.js';
 import { ControlError, type DaemonControl } from './control.js';
 import type { HostAuthStore } from './host-auth.js';
 import {
@@ -430,6 +430,10 @@ export async function startHostHttpServer(
         }
         if (error instanceof UnknownConversationError) {
           writeError(response, 404, 'conversation_not_found');
+          return;
+        }
+        if (error instanceof MainConversationProtectedError) {
+          writeError(response, 409, 'main_conversation_protected');
           return;
         }
         writeError(response, 500, 'internal_error');

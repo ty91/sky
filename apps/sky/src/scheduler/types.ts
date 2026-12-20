@@ -1,6 +1,6 @@
 export type ScheduledJobKind = 'once' | 'cron';
 export type ScheduledJobStatus = 'pending' | 'running' | 'done' | 'cancelled' | 'failed';
-export type ScheduledJobThreadStrategy = 'new-root';
+export type ScheduledJobThreadStrategy = 'main' | 'new-root';
 export type ScheduledJobDeliveryMode = 'agent';
 export type ScheduledJobFailureOutcome = 'retrying' | 'failed';
 export type ScheduledJobRunStatus = 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled';
@@ -42,9 +42,10 @@ export type ClaimedScheduledJob = ScheduledJob & {
 
 export type NewScheduledJob = Omit<
   ScheduledJob,
-  'cronExpr' | 'status' | 'lastRunAt' | 'runCount' | 'lastError'
+  'cronExpr' | 'threadStrategy' | 'status' | 'lastRunAt' | 'runCount' | 'lastError'
 > & {
   cronExpr?: string | null;
+  threadStrategy?: ScheduledJobThreadStrategy;
 };
 
 export interface ScheduledJobStore {

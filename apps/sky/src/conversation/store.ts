@@ -8,30 +8,46 @@ import {
 } from '../sky-home.js';
 import type {
   AppendMessageInput,
+  ChatMessageOrigin,
   ChatMessageRecord,
   ChatMessageRole,
   ChatMessageStatus,
+  CloseSegmentPatch,
   ConversationAttachmentRecord,
+  ConversationKind,
   ConversationLink,
   ConversationListItem,
   ConversationListOptions,
   ConversationPatch,
   ConversationRecord,
+  ConversationSegmentRecord,
+  ConversationSegmentStatus,
   ConversationSource,
   ConversationStore,
   ConversationSummary,
   CreateAttachmentInput,
   CreateConversationOptions,
+  CreateSegmentInput,
+  EnqueueMainDeltaInput,
   ImportedMessageInput,
+  ListMessagesForMemoryOptions,
   ListMessagesOptions,
   ListMessagesPage,
+  MainPendingDeltaKind,
+  MainPendingDeltaRecord,
+  MemoryPolicy,
+  MessageSearchOptions,
+  MessageSearchResult,
   PersistedSession,
   UpdateMessagePatch,
+  UpdateSegmentPatch,
 } from './types.js';
 
-const CONVERSATION_SCHEMA_VERSION = '6';
+const CONVERSATION_SCHEMA_VERSION = '7';
 export const LEGACY_SLACK_PROVIDER = 'slack';
 const LEGACY_SLACK_THREAD_KEY = /^[A-Z0-9]+:\d+\.\d+$/;
+const MAIN_CONVERSATION_DEFAULT_TITLE = 'Sky';
+const DEFAULT_SEARCH_LIMIT = 50;
 
 export class ConversationLinkConflictError extends Error {
   constructor(link: ConversationLink) {
@@ -44,6 +60,13 @@ export class UnknownConversationError extends Error {
   constructor(id: string) {
     super(`Conversation ${id} does not exist.`);
     this.name = 'UnknownConversationError';
+  }
+}
+
+export class MainConversationProtectedError extends Error {
+  constructor(action: 'delete' | 'archive') {
+    super(`Cannot ${action} the main conversation.`);
+    this.name = 'MainConversationProtectedError';
   }
 }
 
@@ -71,10 +94,81 @@ function normalizeSource(value: string | null | undefined): ConversationSource {
   return 'app';
 }
 
+function normalizeKind(value: string | null | undefined): ConversationKind {
+  return value === 'main' ? 'main' : 'side';
+}
+
+function normalizeMemoryPolicy(
+  value: string | null | undefined,
+  kind: ConversationKind,
+): MemoryPolicy {
+  if (value === 'include' || value === 'exclude') {
+    return value;
+  }
+  return kind === 'main' ? 'include' : 'exclude';
+}
+
+function normalizeOrigin(value: string | null | undefined): ChatMessageOrigin | undefined {
+  if (
+    value === 'user' ||
+    value === 'assistant' ||
+    value === 'proactive' ||
+    value === 'promoted' ||
+    value === 'system'
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseSearchTerms(query: string): string[] {
+  return query
+    .trim()
+    .split(/\s+/)
+    .filter((term) => term.length > 0);
+}
+
+function canUseFtsTrigram(terms: string[]): boolean {
+  return terms.length > 0 && terms.every((term) => [...term].length >= 3);
+}
+
+function buildFtsMatchQuery(terms: string[]): string {
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(' ');
+}
+
+function buildSnippet(content: string, terms: string[]): string {
+  const collapsed = content.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= 160) return collapsed;
+
+  const lower = collapsed.toLowerCase();
+  let matchIndex = -1;
+  for (const term of terms) {
+    const idx = lower.indexOf(term.toLowerCase());
+    if (idx !== -1 && (matchIndex === -1 || idx < matchIndex)) {
+      matchIndex = idx;
+    }
+  }
+
+  if (matchIndex === -1) {
+    return `${collapsed.slice(0, 159)}…`;
+  }
+
+  const start = Math.max(0, matchIndex - 50);
+  const end = Math.min(collapsed.length, start + 150);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < collapsed.length ? '…' : '';
+  return `${prefix}${collapsed.slice(start, end)}${suffix}`;
+}
+
 type ConversationRow = {
   id: string;
   title: string | null;
   source: string;
+  kind: string;
+  memory_policy: string;
+  parent_message_id: string | null;
+  pinned_at: number | null;
   model: string | null;
   archived_at: number | null;
   last_message_at: number | null;
@@ -116,11 +210,48 @@ type MessageRow = {
   turn_id: string | null;
   command_id: string | null;
   role: string;
+  origin: string | null;
   status: string;
   content: string;
   external_id: string | null;
   created_at: number;
   updated_at: number;
+};
+
+type SearchMessageRow = MessageRow & {
+  conversation_kind: string;
+  conversation_title: string | null;
+};
+
+type SegmentRow = {
+  id: string;
+  conversation_id: string;
+  segment_index: number;
+  backend: string;
+  session_id: string;
+  resume_ref: string | null;
+  model: string;
+  status: string;
+  start_seq: number;
+  end_seq: number | null;
+  turn_count: number;
+  last_input_tokens: number;
+  last_cache_read_tokens: number;
+  last_cache_write_tokens: number;
+  handoff_summary: string | null;
+  last_turn_at: number | null;
+  created_at: number;
+  closed_at: number | null;
+};
+
+type MainPendingDeltaRow = {
+  id: string;
+  kind: string;
+  source_id: string | null;
+  summary: string;
+  created_at: number;
+  consumed_segment_id: string | null;
+  consumed_at: number | null;
 };
 
 type AttachmentRow = {
@@ -245,19 +376,80 @@ function createV6AuxiliaryTables(db: DatabaseSync): void {
   `);
 }
 
-function createConversationTablesV6(db: DatabaseSync): void {
+function createV7AuxiliaryTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_segments (
+      id                      TEXT PRIMARY KEY,
+      conversation_id         TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+      segment_index           INTEGER NOT NULL,
+      backend                 TEXT NOT NULL,
+      session_id              TEXT NOT NULL,
+      resume_ref              TEXT,
+      model                   TEXT NOT NULL,
+      status                  TEXT NOT NULL CHECK (status IN ('active', 'rolled_over', 'closed')),
+      start_seq               INTEGER NOT NULL DEFAULT 0,
+      end_seq                 INTEGER,
+      turn_count              INTEGER NOT NULL DEFAULT 0,
+      last_input_tokens       INTEGER NOT NULL DEFAULT 0,
+      last_cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+      last_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+      handoff_summary         TEXT,
+      last_turn_at            INTEGER,
+      created_at              INTEGER NOT NULL,
+      closed_at               INTEGER,
+      UNIQUE (conversation_id, segment_index)
+    );
+    CREATE INDEX IF NOT EXISTS idx_conversation_segments_conv_status
+      ON conversation_segments (conversation_id, status);
+    CREATE TABLE IF NOT EXISTS main_pending_deltas (
+      id                  TEXT PRIMARY KEY,
+      kind                TEXT NOT NULL CHECK (kind IN ('proactive_delivered', 'side_chat_promoted', 'task_completed', 'memory_updated')),
+      source_id           TEXT,
+      summary             TEXT NOT NULL,
+      created_at          INTEGER NOT NULL,
+      consumed_segment_id TEXT,
+      consumed_at         INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_main_pending_deltas_consumed_created
+      ON main_pending_deltas (consumed_segment_id, created_at);
+    CREATE VIRTUAL TABLE IF NOT EXISTS conversation_messages_fts USING fts5(
+      content,
+      content='conversation_messages',
+      content_rowid='seq',
+      tokenize='trigram'
+    );
+    CREATE TRIGGER IF NOT EXISTS conversation_messages_ai AFTER INSERT ON conversation_messages BEGIN
+      INSERT INTO conversation_messages_fts(rowid, content) VALUES (new.seq, new.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS conversation_messages_ad AFTER DELETE ON conversation_messages BEGIN
+      INSERT INTO conversation_messages_fts(conversation_messages_fts, rowid, content) VALUES ('delete', old.seq, old.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS conversation_messages_au AFTER UPDATE OF content ON conversation_messages BEGIN
+      INSERT INTO conversation_messages_fts(conversation_messages_fts, rowid, content) VALUES ('delete', old.seq, old.content);
+      INSERT INTO conversation_messages_fts(rowid, content) VALUES (new.seq, new.content);
+    END;
+  `);
+}
+
+function createConversationTablesV7(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE conversations (
-      id              TEXT PRIMARY KEY,
-      title           TEXT,
-      source          TEXT NOT NULL DEFAULT 'app',
-      model           TEXT,
-      archived_at     INTEGER,
-      last_message_at INTEGER,
-      last_read_seq   INTEGER NOT NULL DEFAULT 0,
-      created_at      INTEGER NOT NULL,
-      updated_at      INTEGER NOT NULL
+      id                TEXT PRIMARY KEY,
+      title             TEXT,
+      source            TEXT NOT NULL DEFAULT 'app',
+      kind              TEXT NOT NULL DEFAULT 'side' CHECK (kind IN ('main', 'side')),
+      memory_policy     TEXT NOT NULL DEFAULT 'exclude' CHECK (memory_policy IN ('include', 'exclude')),
+      parent_message_id TEXT REFERENCES conversation_messages (id) ON DELETE SET NULL,
+      pinned_at         INTEGER,
+      model             TEXT,
+      archived_at       INTEGER,
+      last_message_at   INTEGER,
+      last_read_seq     INTEGER NOT NULL DEFAULT 0,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_singleton_main
+      ON conversations (kind) WHERE kind = 'main';
     CREATE TABLE conversation_links (
       provider        TEXT NOT NULL,
       external_id     TEXT NOT NULL,
@@ -278,8 +470,64 @@ function createConversationTablesV6(db: DatabaseSync): void {
       updated_at      INTEGER NOT NULL,
       PRIMARY KEY (conversation_id, backend)
     );
+    CREATE TABLE host_meta (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE conversation_messages (
+      seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+      id              TEXT NOT NULL UNIQUE,
+      conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+      turn_id         TEXT,
+      command_id      TEXT,
+      role            TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+      origin          TEXT,
+      status          TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('streaming', 'completed', 'interrupted', 'failed')),
+      content         TEXT NOT NULL,
+      external_id     TEXT,
+      created_at      INTEGER NOT NULL,
+      updated_at      INTEGER NOT NULL
+    );
+    CREATE INDEX idx_conversation_messages_conv_seq
+      ON conversation_messages (conversation_id, seq);
+    CREATE UNIQUE INDEX idx_conversation_messages_conv_command
+      ON conversation_messages (conversation_id, command_id)
+      WHERE command_id IS NOT NULL;
+    CREATE UNIQUE INDEX idx_conversation_messages_conv_external
+      ON conversation_messages (conversation_id, external_id)
+      WHERE external_id IS NOT NULL;
+    CREATE TABLE conversation_attachments (
+      id              TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+      message_id      TEXT REFERENCES conversation_messages (id) ON DELETE SET NULL,
+      filename        TEXT NOT NULL,
+      mime_type       TEXT NOT NULL,
+      size_bytes      INTEGER NOT NULL,
+      storage_path    TEXT NOT NULL,
+      created_at      INTEGER NOT NULL
+    );
+    CREATE INDEX idx_conversation_attachments_conv_created
+      ON conversation_attachments (conversation_id, created_at);
+    CREATE INDEX idx_conversation_attachments_message
+      ON conversation_attachments (message_id);
   `);
-  createV6AuxiliaryTables(db);
+  createV7AuxiliaryTables(db);
+}
+
+function ensureMainConversationRow(db: DatabaseSync): string {
+  const existing = db
+    .prepare("SELECT id FROM conversations WHERE kind = 'main' LIMIT 1")
+    .get() as { id: string } | undefined;
+  if (existing) return existing.id;
+
+  const id = randomUUID();
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO conversations
+      (id, title, source, kind, memory_policy, created_at, updated_at)
+    VALUES (?, ?, 'app', 'main', 'include', ?, ?)
+  `).run(id, MAIN_CONVERSATION_DEFAULT_TITLE, now, now);
+  return id;
 }
 
 function getSchemaVersion(db: DatabaseSync): string | undefined {
@@ -453,6 +701,40 @@ function migrateConversationsV5ToV6(db: DatabaseSync): void {
     `);
 
     createV6AuxiliaryTables(db);
+    setSchemaVersion(db, '6');
+  });
+}
+
+function migrateConversationsV6ToV7(db: DatabaseSync): void {
+  inTransaction(db, () => {
+    if (!hasColumn(db, 'conversations', 'kind')) {
+      db.exec("ALTER TABLE conversations ADD COLUMN kind TEXT NOT NULL DEFAULT 'side' CHECK (kind IN ('main', 'side'))");
+    }
+    if (!hasColumn(db, 'conversations', 'memory_policy')) {
+      db.exec(
+        "ALTER TABLE conversations ADD COLUMN memory_policy TEXT NOT NULL DEFAULT 'exclude' CHECK (memory_policy IN ('include', 'exclude'))",
+      );
+    }
+    if (!hasColumn(db, 'conversations', 'parent_message_id')) {
+      db.exec(
+        'ALTER TABLE conversations ADD COLUMN parent_message_id TEXT REFERENCES conversation_messages (id) ON DELETE SET NULL',
+      );
+    }
+    if (!hasColumn(db, 'conversations', 'pinned_at')) {
+      db.exec('ALTER TABLE conversations ADD COLUMN pinned_at INTEGER');
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_singleton_main
+        ON conversations (kind) WHERE kind = 'main'
+    `);
+
+    if (!hasColumn(db, 'conversation_messages', 'origin')) {
+      db.exec('ALTER TABLE conversation_messages ADD COLUMN origin TEXT');
+    }
+
+    createV7AuxiliaryTables(db);
+    db.exec("INSERT INTO conversation_messages_fts(conversation_messages_fts) VALUES('rebuild')");
+    ensureMainConversationRow(db);
     setSchemaVersion(db, CONVERSATION_SCHEMA_VERSION);
   });
 }
@@ -481,7 +763,8 @@ function ensureSchema(db: DatabaseSync, createId: () => string): void {
   if (!version) {
     if (!hasTable(db, 'conversations')) {
       inTransaction(db, () => {
-        createConversationTablesV6(db);
+        createConversationTablesV7(db);
+        ensureMainConversationRow(db);
         setSchemaVersion(db, CONVERSATION_SCHEMA_VERSION);
       });
       return;
@@ -506,15 +789,21 @@ function ensureSchema(db: DatabaseSync, createId: () => string): void {
   }
   if (version === '5') {
     migrateConversationsV5ToV6(db);
+    version = '6';
+  }
+  if (version === '6') {
+    migrateConversationsV6ToV7(db);
     version = CONVERSATION_SCHEMA_VERSION;
   }
   if (version !== CONVERSATION_SCHEMA_VERSION) {
     throw new Error(`Unsupported conversation schema version: ${version}`);
   }
+  ensureMainConversationRow(db);
 }
 
 type StoreStatements = {
   getConversation: StatementSync;
+  getMainConversation: StatementSync;
   insertConversation: StatementSync;
   touchConversation: StatementSync;
   setModel: StatementSync;
@@ -550,6 +839,19 @@ type StoreStatements = {
   listAttachmentsForConversation: StatementSync;
   listAttachmentsForMessage: StatementSync;
   attachToMessage: StatementSync;
+  getActiveSegment: StatementSync;
+  getActiveSegmentByBackend: StatementSync;
+  listSegmentsAll: StatementSync;
+  listSegmentsLimited: StatementSync;
+  nextSegmentIndex: StatementSync;
+  insertSegment: StatementSync;
+  getSegmentById: StatementSync;
+  updateSegment: StatementSync;
+  closeSegment: StatementSync;
+  insertMainDelta: StatementSync;
+  getMainDeltaById: StatementSync;
+  listUnconsumedMainDeltas: StatementSync;
+  consumeMainDelta: StatementSync;
 };
 
 export type OpenConversationStoreOptions = {
@@ -561,21 +863,27 @@ function linkFromRow(row: LinkRow): ConversationLink {
 }
 
 function conversationFromRow(row: ConversationRow, links: ConversationLink[]): ConversationRecord {
+  const kind = normalizeKind(row.kind);
   return {
     id: row.id,
     ...(row.title !== null ? { title: row.title } : {}),
     source: normalizeSource(row.source),
+    kind,
+    memoryPolicy: normalizeMemoryPolicy(row.memory_policy, kind),
+    ...(row.parent_message_id !== null ? { parentMessageId: row.parent_message_id } : {}),
+    ...(row.pinned_at !== null ? { pinnedAt: Number(row.pinned_at) } : {}),
     ...(row.model !== null ? { model: row.model } : {}),
-    ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}),
-    ...(row.last_message_at !== null ? { lastMessageAt: row.last_message_at } : {}),
-    lastReadSeq: row.last_read_seq,
+    ...(row.archived_at !== null ? { archivedAt: Number(row.archived_at) } : {}),
+    ...(row.last_message_at !== null ? { lastMessageAt: Number(row.last_message_at) } : {}),
+    lastReadSeq: Number(row.last_read_seq),
     links,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
   };
 }
 
 function messageFromRow(row: MessageRow): ChatMessageRecord {
+  const origin = normalizeOrigin(row.origin);
   return {
     seq: Number(row.seq),
     id: row.id,
@@ -583,11 +891,47 @@ function messageFromRow(row: MessageRow): ChatMessageRecord {
     ...(row.turn_id !== null ? { turnId: row.turn_id } : {}),
     ...(row.command_id !== null ? { commandId: row.command_id } : {}),
     role: row.role as ChatMessageRole,
+    ...(origin !== undefined ? { origin } : {}),
     status: row.status as ChatMessageStatus,
     content: row.content,
     ...(row.external_id !== null ? { externalId: row.external_id } : {}),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function segmentFromRow(row: SegmentRow): ConversationSegmentRecord {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    segmentIndex: Number(row.segment_index),
+    backend: row.backend,
+    sessionId: row.session_id,
+    ...(row.resume_ref !== null ? { resumeRef: row.resume_ref } : {}),
+    model: row.model,
+    status: row.status as ConversationSegmentStatus,
+    startSeq: Number(row.start_seq),
+    ...(row.end_seq !== null ? { endSeq: Number(row.end_seq) } : {}),
+    turnCount: Number(row.turn_count),
+    lastInputTokens: Number(row.last_input_tokens),
+    lastCacheReadTokens: Number(row.last_cache_read_tokens),
+    lastCacheWriteTokens: Number(row.last_cache_write_tokens),
+    ...(row.handoff_summary !== null ? { handoffSummary: row.handoff_summary } : {}),
+    ...(row.last_turn_at !== null ? { lastTurnAt: Number(row.last_turn_at) } : {}),
+    createdAt: Number(row.created_at),
+    ...(row.closed_at !== null ? { closedAt: Number(row.closed_at) } : {}),
+  };
+}
+
+function deltaFromRow(row: MainPendingDeltaRow): MainPendingDeltaRecord {
+  return {
+    id: row.id,
+    kind: row.kind as MainPendingDeltaKind,
+    ...(row.source_id !== null ? { sourceId: row.source_id } : {}),
+    summary: row.summary,
+    createdAt: Number(row.created_at),
+    ...(row.consumed_segment_id !== null ? { consumedSegmentId: row.consumed_segment_id } : {}),
+    ...(row.consumed_at !== null ? { consumedAt: Number(row.consumed_at) } : {}),
   };
 }
 
@@ -600,7 +944,7 @@ function attachmentFromRow(row: AttachmentRow): ConversationAttachmentRecord {
     mimeType: row.mime_type,
     sizeBytes: Number(row.size_bytes),
     storagePath: row.storage_path,
-    createdAt: row.created_at,
+    createdAt: Number(row.created_at),
   };
 }
 
@@ -617,6 +961,10 @@ const LIST_CONVERSATIONS_BASE_SQL = `
     c.id,
     c.title,
     c.source,
+    c.kind,
+    c.memory_policy,
+    c.parent_message_id,
+    c.pinned_at,
     c.model,
     c.archived_at,
     c.last_message_at,
@@ -630,7 +978,13 @@ const LIST_CONVERSATIONS_BASE_SQL = `
     (SELECT m.role FROM conversation_messages m WHERE m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS last_message_role
   FROM conversations c
   WHERE (? = 1 OR c.archived_at IS NULL)
-  ORDER BY COALESCE(c.last_message_at, c.updated_at) DESC, c.id ASC
+    AND (? IS NULL OR c.kind = ?)
+  ORDER BY
+    CASE WHEN c.kind = 'main' THEN 0 ELSE 1 END ASC,
+    CASE WHEN c.pinned_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+    COALESCE(c.pinned_at, 0) DESC,
+    COALESCE(c.last_message_at, c.updated_at) DESC,
+    c.id ASC
 `;
 
 export function openConversationStore(
@@ -647,15 +1001,18 @@ export function openConversationStore(
 
   const statements: StoreStatements = {
     getConversation: db.prepare(
-      'SELECT id, title, source, model, archived_at, last_message_at, last_read_seq, created_at, updated_at FROM conversations WHERE id = ?',
+      'SELECT id, title, source, kind, memory_policy, parent_message_id, pinned_at, model, archived_at, last_message_at, last_read_seq, created_at, updated_at FROM conversations WHERE id = ?',
+    ),
+    getMainConversation: db.prepare(
+      "SELECT id, title, source, kind, memory_policy, parent_message_id, pinned_at, model, archived_at, last_message_at, last_read_seq, created_at, updated_at FROM conversations WHERE kind = 'main' LIMIT 1",
     ),
     insertConversation: db.prepare(
-      'INSERT INTO conversations (id, title, source, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING',
+      'INSERT INTO conversations (id, title, source, kind, memory_policy, parent_message_id, pinned_at, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING',
     ),
     touchConversation: db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?'),
     setModel: db.prepare('UPDATE conversations SET model = ?, updated_at = ? WHERE id = ?'),
     updateConversation: db.prepare(
-      'UPDATE conversations SET title = ?, source = ?, model = ?, archived_at = ?, updated_at = ? WHERE id = ?',
+      'UPDATE conversations SET title = ?, source = ?, memory_policy = ?, pinned_at = ?, model = ?, archived_at = ?, updated_at = ? WHERE id = ?',
     ),
     deleteConversation: db.prepare('DELETE FROM conversations WHERE id = ?'),
     markRead: db.prepare(
@@ -705,8 +1062,8 @@ export function openConversationStore(
     ),
     insertMessage: db.prepare(`
       INSERT INTO conversation_messages
-        (id, conversation_id, turn_id, command_id, role, status, content, external_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, conversation_id, turn_id, command_id, role, origin, status, content, external_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     updateMessage: db.prepare(
       'UPDATE conversation_messages SET content = ?, status = ?, updated_at = ? WHERE id = ?',
@@ -757,12 +1114,91 @@ export function openConversationStore(
     attachToMessage: db.prepare(
       'UPDATE conversation_attachments SET message_id = ? WHERE id = ? AND conversation_id = ?',
     ),
+    getActiveSegment: db.prepare(
+      "SELECT * FROM conversation_segments WHERE conversation_id = ? AND status = 'active' ORDER BY segment_index DESC LIMIT 1",
+    ),
+    getActiveSegmentByBackend: db.prepare(
+      "SELECT * FROM conversation_segments WHERE conversation_id = ? AND backend = ? AND status = 'active' ORDER BY segment_index DESC LIMIT 1",
+    ),
+    listSegmentsAll: db.prepare(
+      'SELECT * FROM conversation_segments WHERE conversation_id = ? ORDER BY segment_index DESC',
+    ),
+    listSegmentsLimited: db.prepare(
+      'SELECT * FROM conversation_segments WHERE conversation_id = ? ORDER BY segment_index DESC LIMIT ?',
+    ),
+    nextSegmentIndex: db.prepare(
+      'SELECT COALESCE(MAX(segment_index), 0) + 1 AS next_index FROM conversation_segments WHERE conversation_id = ?',
+    ),
+    insertSegment: db.prepare(`
+      INSERT INTO conversation_segments (
+        id, conversation_id, segment_index, backend, session_id, resume_ref, model,
+        status, start_seq, end_seq, turn_count, last_input_tokens,
+        last_cache_read_tokens, last_cache_write_tokens, handoff_summary,
+        last_turn_at, created_at, closed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)
+    `),
+    getSegmentById: db.prepare('SELECT * FROM conversation_segments WHERE id = ?'),
+    updateSegment: db.prepare(`
+      UPDATE conversation_segments
+      SET
+        session_id = ?,
+        resume_ref = ?,
+        model = ?,
+        status = ?,
+        end_seq = ?,
+        turn_count = ?,
+        last_input_tokens = ?,
+        last_cache_read_tokens = ?,
+        last_cache_write_tokens = ?,
+        handoff_summary = ?,
+        last_turn_at = ?,
+        closed_at = ?
+      WHERE id = ?
+    `),
+    closeSegment: db.prepare(`
+      UPDATE conversation_segments
+      SET
+        status = ?,
+        end_seq = ?,
+        handoff_summary = ?,
+        closed_at = ?
+      WHERE id = ?
+    `),
+    insertMainDelta: db.prepare(`
+      INSERT INTO main_pending_deltas
+        (id, kind, source_id, summary, created_at, consumed_segment_id, consumed_at)
+      VALUES (?, ?, ?, ?, ?, NULL, NULL)
+    `),
+    getMainDeltaById: db.prepare('SELECT * FROM main_pending_deltas WHERE id = ?'),
+    listUnconsumedMainDeltas: db.prepare(
+      'SELECT * FROM main_pending_deltas WHERE consumed_segment_id IS NULL ORDER BY created_at ASC, id ASC',
+    ),
+    consumeMainDelta: db.prepare(`
+      UPDATE main_pending_deltas
+      SET consumed_segment_id = ?, consumed_at = ?
+      WHERE id = ? AND consumed_segment_id IS NULL
+    `),
   };
 
   function readConversation(id: string): ConversationRecord | undefined {
     const row = statements.getConversation.get(id) as ConversationRow | undefined;
     if (!row) return undefined;
     return conversationFromRow(row, (statements.linksFor.all(id) as LinkRow[]).map(linkFromRow));
+  }
+
+  function readMainConversation(): ConversationRecord {
+    const existing = statements.getMainConversation.get() as ConversationRow | undefined;
+    if (existing) {
+      return conversationFromRow(
+        existing,
+        (statements.linksFor.all(existing.id) as LinkRow[]).map(linkFromRow),
+      );
+    }
+    let id = '';
+    inTransaction(db, () => {
+      id = ensureMainConversationRow(db);
+    });
+    return readConversation(id)!;
   }
 
   function requireConversation(id: string): ConversationRow {
@@ -784,14 +1220,29 @@ export function openConversationStore(
       return hostId;
     },
 
+    ensureMainConversation(): ConversationRecord {
+      return readMainConversation();
+    },
+
+    getMainConversation(): ConversationRecord {
+      return readMainConversation();
+    },
+
     create(createOptions: CreateConversationOptions = {}): ConversationRecord {
       const id = createOptions.id ?? createId();
+      const kind: ConversationKind = createOptions.kind ?? 'side';
+      const memoryPolicy: MemoryPolicy =
+        createOptions.memoryPolicy ?? (kind === 'main' ? 'include' : 'exclude');
       inTransaction(db, () => {
         const now = createOptions.createdAt ?? Date.now();
         statements.insertConversation.run(
           id,
           createOptions.title ?? null,
           createOptions.source ?? 'app',
+          kind,
+          memoryPolicy,
+          createOptions.parentMessageId ?? null,
+          createOptions.pinnedAt ?? null,
           createOptions.model ?? null,
           now,
           now,
@@ -807,13 +1258,20 @@ export function openConversationStore(
 
     listConversations(listOptions: ConversationListOptions = {}): ConversationListItem[] {
       const includeArchivedFlag = listOptions.includeArchived ? 1 : 0;
+      const kindFilter = listOptions.kind ?? null;
       const rows =
         listOptions.limit !== undefined
           ? (statements.listConversationsLimited.all(
               includeArchivedFlag,
+              kindFilter,
+              kindFilter,
               Math.max(0, listOptions.limit),
             ) as ConversationListRow[])
-          : (statements.listConversationsAll.all(includeArchivedFlag) as ConversationListRow[]);
+          : (statements.listConversationsAll.all(
+              includeArchivedFlag,
+              kindFilter,
+              kindFilter,
+            ) as ConversationListRow[]);
 
       const linksByConversation = new Map<string, ConversationLink[]>();
       for (const row of statements.allLinks.all() as LinkRow[]) {
@@ -844,13 +1302,25 @@ export function openConversationStore(
 
     updateConversation(id: string, patch: ConversationPatch): ConversationRecord {
       const existing = requireConversation(id);
+      if (
+        normalizeKind(existing.kind) === 'main' &&
+        patch.archivedAt !== undefined &&
+        patch.archivedAt !== null
+      ) {
+        throw new MainConversationProtectedError('archive');
+      }
       const nextTitle = patch.title === undefined ? existing.title : patch.title;
       const nextSource = patch.source === undefined ? existing.source : patch.source;
+      const nextMemoryPolicy =
+        patch.memoryPolicy === undefined ? existing.memory_policy : patch.memoryPolicy;
+      const nextPinnedAt = patch.pinnedAt === undefined ? existing.pinned_at : patch.pinnedAt;
       const nextModel = patch.model === undefined ? existing.model : patch.model;
       const nextArchivedAt = patch.archivedAt === undefined ? existing.archived_at : patch.archivedAt;
       statements.updateConversation.run(
         nextTitle,
         nextSource,
+        nextMemoryPolicy,
+        nextPinnedAt,
         nextModel,
         nextArchivedAt,
         Date.now(),
@@ -860,6 +1330,11 @@ export function openConversationStore(
     },
 
     deleteConversation(id: string): boolean {
+      const existing = statements.getConversation.get(id) as ConversationRow | undefined;
+      if (!existing) return false;
+      if (normalizeKind(existing.kind) === 'main') {
+        throw new MainConversationProtectedError('delete');
+      }
       const result = statements.deleteConversation.run(id);
       return Number(result.changes) > 0;
     },
@@ -969,6 +1444,7 @@ export function openConversationStore(
           input.turnId ?? null,
           input.commandId ?? null,
           input.role,
+          input.origin ?? null,
           status,
           input.content,
           input.externalId ?? null,
@@ -1063,6 +1539,114 @@ export function openConversationStore(
       };
     },
 
+    listMessagesForMemory(listOptions: ListMessagesForMemoryOptions = {}): ChatMessageRecord[] {
+      const conditions = ["c.memory_policy = 'include'"];
+      const params: Array<string | number> = [];
+
+      if (listOptions.afterSeq !== undefined) {
+        conditions.push('m.seq > ?');
+        params.push(listOptions.afterSeq);
+      }
+      if (listOptions.startTime !== undefined) {
+        conditions.push('m.created_at >= ?');
+        params.push(listOptions.startTime);
+      }
+      if (listOptions.endTime !== undefined) {
+        conditions.push('m.created_at <= ?');
+        params.push(listOptions.endTime);
+      }
+
+      const limitClause = listOptions.limit !== undefined ? ' LIMIT ?' : '';
+      if (listOptions.limit !== undefined) {
+        params.push(Math.max(0, listOptions.limit));
+      }
+
+      const rows = db
+        .prepare(`
+          SELECT m.*
+          FROM conversation_messages m
+          JOIN conversations c ON c.id = m.conversation_id
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY m.seq ASC${limitClause}
+        `)
+        .all(...params) as MessageRow[];
+
+      return rows.map(messageFromRow);
+    },
+
+    searchMessages(searchOptions: MessageSearchOptions): MessageSearchResult[] {
+      const terms = parseSearchTerms(searchOptions.query);
+      if (terms.length === 0) return [];
+      const limit =
+        searchOptions.limit !== undefined
+          ? Math.max(0, searchOptions.limit)
+          : DEFAULT_SEARCH_LIMIT;
+      if (limit === 0) return [];
+
+      const scope = searchOptions.scope ?? 'all';
+      const conditions: string[] = [];
+      const params: Array<string | number> = [];
+
+      if (scope === 'main' || scope === 'side') {
+        conditions.push('c.kind = ?');
+        params.push(scope);
+      }
+      if (searchOptions.conversationId !== undefined) {
+        conditions.push('m.conversation_id = ?');
+        params.push(searchOptions.conversationId);
+      }
+
+      let rows: SearchMessageRow[];
+      if (canUseFtsTrigram(terms)) {
+        const ftsQuery = buildFtsMatchQuery(terms);
+        conditions.unshift('conversation_messages_fts MATCH ?');
+        params.unshift(ftsQuery);
+        rows = db
+          .prepare(`
+            SELECT
+              m.*,
+              c.kind AS conversation_kind,
+              c.title AS conversation_title
+            FROM conversation_messages_fts
+            JOIN conversation_messages m ON m.seq = conversation_messages_fts.rowid
+            JOIN conversations c ON c.id = m.conversation_id
+            WHERE ${conditions.join(' AND ')}
+            ORDER BY m.seq DESC
+            LIMIT ?
+          `)
+          .all(...params, limit) as SearchMessageRow[];
+      } else {
+        for (const term of terms) {
+          conditions.push('INSTR(LOWER(m.content), LOWER(?)) > 0');
+          params.push(term);
+        }
+        rows = db
+          .prepare(`
+            SELECT
+              m.*,
+              c.kind AS conversation_kind,
+              c.title AS conversation_title
+            FROM conversation_messages m
+            JOIN conversations c ON c.id = m.conversation_id
+            WHERE ${conditions.join(' AND ')}
+            ORDER BY m.seq DESC
+            LIMIT ?
+          `)
+          .all(...params, limit) as SearchMessageRow[];
+      }
+
+      return rows.map((row) => {
+        const message = messageFromRow(row);
+        return {
+          message,
+          conversationId: message.conversationId,
+          conversationKind: normalizeKind(row.conversation_kind),
+          ...(row.conversation_title !== null ? { conversationTitle: row.conversation_title } : {}),
+          snippet: buildSnippet(message.content, terms),
+        };
+      });
+    },
+
     latestSeq(): number {
       const row = statements.latestSeq.get() as { seq: number };
       return Number(row.seq);
@@ -1139,6 +1723,7 @@ export function openConversationStore(
             null,
             null,
             message.role,
+            null,
             'completed',
             message.content,
             message.externalId ?? null,
@@ -1221,6 +1806,121 @@ export function openConversationStore(
       });
     },
 
+    getActiveSegment(
+      conversationId: string,
+      backend?: string,
+    ): ConversationSegmentRecord | undefined {
+      const row =
+        backend !== undefined
+          ? (statements.getActiveSegmentByBackend.get(conversationId, backend) as
+              | SegmentRow
+              | undefined)
+          : (statements.getActiveSegment.get(conversationId) as SegmentRow | undefined);
+      return row ? segmentFromRow(row) : undefined;
+    },
+
+    listSegments(conversationId: string, limit?: number): ConversationSegmentRecord[] {
+      const rows =
+        limit !== undefined
+          ? (statements.listSegmentsLimited.all(conversationId, Math.max(0, limit)) as SegmentRow[])
+          : (statements.listSegmentsAll.all(conversationId) as SegmentRow[]);
+      return rows.map(segmentFromRow);
+    },
+
+    createSegment(input: CreateSegmentInput): ConversationSegmentRecord {
+      requireConversation(input.conversationId);
+      const id = input.id ?? randomUUID();
+      const createdAt = input.createdAt ?? Date.now();
+      inTransaction(db, () => {
+        const segmentIndex =
+          input.segmentIndex ??
+          Number(
+            (statements.nextSegmentIndex.get(input.conversationId) as { next_index: number })
+              .next_index,
+          );
+        statements.insertSegment.run(
+          id,
+          input.conversationId,
+          segmentIndex,
+          input.backend,
+          input.sessionId,
+          input.resumeRef ?? null,
+          input.model,
+          input.status ?? 'active',
+          input.startSeq,
+          input.turnCount ?? 0,
+          input.lastInputTokens ?? 0,
+          input.lastCacheReadTokens ?? 0,
+          input.lastCacheWriteTokens ?? 0,
+          input.handoffSummary ?? null,
+          input.lastTurnAt ?? null,
+          createdAt,
+        );
+      });
+      return segmentFromRow(statements.getSegmentById.get(id) as SegmentRow);
+    },
+
+    updateSegment(id: string, patch: UpdateSegmentPatch): ConversationSegmentRecord | undefined {
+      const existing = statements.getSegmentById.get(id) as SegmentRow | undefined;
+      if (!existing) return undefined;
+      statements.updateSegment.run(
+        patch.sessionId === undefined ? existing.session_id : patch.sessionId,
+        patch.resumeRef === undefined ? existing.resume_ref : patch.resumeRef,
+        patch.model === undefined ? existing.model : patch.model,
+        patch.status === undefined ? existing.status : patch.status,
+        patch.endSeq === undefined ? existing.end_seq : patch.endSeq,
+        patch.turnCount === undefined ? existing.turn_count : patch.turnCount,
+        patch.lastInputTokens === undefined ? existing.last_input_tokens : patch.lastInputTokens,
+        patch.lastCacheReadTokens === undefined
+          ? existing.last_cache_read_tokens
+          : patch.lastCacheReadTokens,
+        patch.lastCacheWriteTokens === undefined
+          ? existing.last_cache_write_tokens
+          : patch.lastCacheWriteTokens,
+        patch.handoffSummary === undefined ? existing.handoff_summary : patch.handoffSummary,
+        patch.lastTurnAt === undefined ? existing.last_turn_at : patch.lastTurnAt,
+        patch.closedAt === undefined ? existing.closed_at : patch.closedAt,
+        id,
+      );
+      return segmentFromRow(statements.getSegmentById.get(id) as SegmentRow);
+    },
+
+    closeSegment(id: string, patch: CloseSegmentPatch = {}): ConversationSegmentRecord | undefined {
+      const existing = statements.getSegmentById.get(id) as SegmentRow | undefined;
+      if (!existing) return undefined;
+      const nextStatus = patch.status ?? 'rolled_over';
+      const nextEndSeq = patch.endSeq === undefined ? existing.end_seq : patch.endSeq;
+      const nextHandoffSummary =
+        patch.handoffSummary === undefined ? existing.handoff_summary : patch.handoffSummary;
+      const nextClosedAt = patch.closedAt ?? Date.now();
+      statements.closeSegment.run(nextStatus, nextEndSeq, nextHandoffSummary, nextClosedAt, id);
+      return segmentFromRow(statements.getSegmentById.get(id) as SegmentRow);
+    },
+
+    enqueueMainDelta(input: EnqueueMainDeltaInput): MainPendingDeltaRecord {
+      const id = input.id ?? randomUUID();
+      const createdAt = input.createdAt ?? Date.now();
+      statements.insertMainDelta.run(id, input.kind, input.sourceId ?? null, input.summary, createdAt);
+      return deltaFromRow(statements.getMainDeltaById.get(id) as MainPendingDeltaRow);
+    },
+
+    listUnconsumedMainDeltas(): MainPendingDeltaRecord[] {
+      return (statements.listUnconsumedMainDeltas.all() as MainPendingDeltaRow[]).map(deltaFromRow);
+    },
+
+    consumeMainDeltas(ids: string[], segmentId: string): number {
+      if (ids.length === 0) return 0;
+      const now = Date.now();
+      let consumed = 0;
+      inTransaction(db, () => {
+        for (const id of ids) {
+          const result = statements.consumeMainDelta.run(segmentId, now, id);
+          consumed += Number(result.changes);
+        }
+      });
+      return consumed;
+    },
+
     close(): void {
       db.close();
     },
@@ -1241,7 +1941,30 @@ export function createInMemoryConversationStore(
   >();
   const messages: ChatMessageRecord[] = [];
   const attachments = new Map<string, ConversationAttachmentRecord>();
+  const segments = new Map<string, ConversationSegmentRecord>();
+  const pendingDeltas = new Map<string, MainPendingDeltaRecord>();
   let nextSeq = 0;
+
+  const ensureMain = (): Omit<ConversationRecord, 'links'> => {
+    for (const conversation of conversations.values()) {
+      if (conversation.kind === 'main') return conversation;
+    }
+    const now = Date.now();
+    const id = randomUUID();
+    const created: Omit<ConversationRecord, 'links'> = {
+      id,
+      title: MAIN_CONVERSATION_DEFAULT_TITLE,
+      source: 'app',
+      kind: 'main',
+      memoryPolicy: 'include',
+      lastReadSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    conversations.set(id, created);
+    return created;
+  };
+  ensureMain();
 
   const linksFor = (id: string) =>
     [...links.values()].filter((entry) => entry.id === id).map((entry) => ({ ...entry.link }));
@@ -1271,18 +1994,44 @@ export function createInMemoryConversationStore(
       return hostId;
     },
 
+    ensureMainConversation() {
+      const main = ensureMain();
+      return read(main.id)!;
+    },
+
+    getMainConversation() {
+      const main = ensureMain();
+      return read(main.id)!;
+    },
+
     create(createOptions = {}) {
       const id = createOptions.id ?? createId();
       if (!conversations.has(id)) {
+        const kind: ConversationKind = createOptions.kind ?? 'side';
+        if (kind === 'main') {
+          for (const existing of conversations.values()) {
+            if (existing.kind === 'main') {
+              throw new Error('UNIQUE constraint failed: conversations.kind');
+            }
+          }
+        }
         if (createOptions.link) {
           const existing = links.get(linkKey(createOptions.link));
           if (existing) throw new ConversationLinkConflictError(createOptions.link);
         }
         const now = createOptions.createdAt ?? Date.now();
+        const memoryPolicy: MemoryPolicy =
+          createOptions.memoryPolicy ?? (kind === 'main' ? 'include' : 'exclude');
         conversations.set(id, {
           id,
           ...(createOptions.title !== undefined ? { title: createOptions.title } : {}),
           source: createOptions.source ?? 'app',
+          kind,
+          memoryPolicy,
+          ...(createOptions.parentMessageId !== undefined
+            ? { parentMessageId: createOptions.parentMessageId }
+            : {}),
+          ...(createOptions.pinnedAt !== undefined ? { pinnedAt: createOptions.pinnedAt } : {}),
           ...(createOptions.model !== undefined ? { model: createOptions.model } : {}),
           lastReadSeq: 0,
           createdAt: now,
@@ -1298,6 +2047,7 @@ export function createInMemoryConversationStore(
     listConversations(listOptions = {}) {
       const items = [...conversations.values()]
         .filter((conversation) => listOptions.includeArchived || conversation.archivedAt === undefined)
+        .filter((conversation) => (listOptions.kind ? conversation.kind === listOptions.kind : true))
         .map((conversation): ConversationListItem => {
           const convMessages = messages
             .filter((msg) => msg.conversationId === conversation.id)
@@ -1317,17 +2067,34 @@ export function createInMemoryConversationStore(
             unreadCount,
           };
         })
-        .sort(
-          (left, right) =>
+        .sort((left, right) => {
+          const leftMain = left.kind === 'main' ? 0 : 1;
+          const rightMain = right.kind === 'main' ? 0 : 1;
+          if (leftMain !== rightMain) return leftMain - rightMain;
+          const leftPinned = left.pinnedAt !== undefined ? 0 : 1;
+          const rightPinned = right.pinnedAt !== undefined ? 0 : 1;
+          if (leftPinned !== rightPinned) return leftPinned - rightPinned;
+          if ((right.pinnedAt ?? 0) !== (left.pinnedAt ?? 0)) {
+            return (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0);
+          }
+          return (
             (right.lastMessageAt ?? right.updatedAt) - (left.lastMessageAt ?? left.updatedAt) ||
-            left.id.localeCompare(right.id),
-        );
+            left.id.localeCompare(right.id)
+          );
+        });
 
       return listOptions.limit !== undefined ? items.slice(0, Math.max(0, listOptions.limit)) : items;
     },
 
     updateConversation(id, patch) {
       const conversation = requireConversation(id);
+      if (
+        conversation.kind === 'main' &&
+        patch.archivedAt !== undefined &&
+        patch.archivedAt !== null
+      ) {
+        throw new MainConversationProtectedError('archive');
+      }
       if (patch.title !== undefined) {
         if (patch.title === null) {
           delete conversation.title;
@@ -1352,23 +2119,50 @@ export function createInMemoryConversationStore(
       if (patch.source !== undefined) {
         conversation.source = patch.source;
       }
+      if (patch.memoryPolicy !== undefined) {
+        conversation.memoryPolicy = patch.memoryPolicy;
+      }
+      if (patch.pinnedAt !== undefined) {
+        if (patch.pinnedAt === null) {
+          delete conversation.pinnedAt;
+        } else {
+          conversation.pinnedAt = patch.pinnedAt;
+        }
+      }
       conversation.updatedAt = Date.now();
       return read(id)!;
     },
 
     deleteConversation(id) {
-      if (!conversations.delete(id)) return false;
+      const existing = conversations.get(id);
+      if (!existing) return false;
+      if (existing.kind === 'main') {
+        throw new MainConversationProtectedError('delete');
+      }
+      conversations.delete(id);
+      const removedMessageIds = new Set<string>();
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.conversationId === id) {
+          removedMessageIds.add(messages[i]!.id);
+          messages.splice(i, 1);
+        }
+      }
+      for (const conversation of conversations.values()) {
+        if (conversation.parentMessageId && removedMessageIds.has(conversation.parentMessageId)) {
+          delete conversation.parentMessageId;
+        }
+      }
       for (const [key, entry] of links) {
         if (entry.id === id) links.delete(key);
       }
       for (const [key, entry] of sessions) {
         if (entry.conversationId === id) sessions.delete(key);
       }
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        if (messages[i]?.conversationId === id) messages.splice(i, 1);
-      }
       for (const [attId, att] of attachments) {
         if (att.conversationId === id) attachments.delete(attId);
+      }
+      for (const [segId, seg] of segments) {
+        if (seg.conversationId === id) segments.delete(segId);
       }
       return true;
     },
@@ -1456,6 +2250,7 @@ export function createInMemoryConversationStore(
         ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
         ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
         role: input.role,
+        ...(input.origin !== undefined ? { origin: input.origin } : {}),
         status: input.status ?? 'completed',
         content: input.content,
         ...(input.externalId !== undefined ? { externalId: input.externalId } : {}),
@@ -1522,6 +2317,61 @@ export function createInMemoryConversationStore(
         oldestSeq: page[0]?.seq ?? null,
         latestSeq: page[page.length - 1]?.seq ?? null,
       };
+    },
+
+    listMessagesForMemory(listOptions = {}) {
+      let filtered = messages
+        .filter((msg) => conversations.get(msg.conversationId)?.memoryPolicy === 'include')
+        .filter((msg) => (listOptions.afterSeq !== undefined ? msg.seq > listOptions.afterSeq : true))
+        .filter((msg) => (listOptions.startTime !== undefined ? msg.createdAt >= listOptions.startTime : true))
+        .filter((msg) => (listOptions.endTime !== undefined ? msg.createdAt <= listOptions.endTime : true))
+        .sort((a, b) => a.seq - b.seq);
+
+      if (listOptions.limit !== undefined) {
+        filtered = filtered.slice(0, Math.max(0, listOptions.limit));
+      }
+
+      return filtered.map((msg) => ({ ...msg }));
+    },
+
+    searchMessages(searchOptions) {
+      const terms = parseSearchTerms(searchOptions.query);
+      if (terms.length === 0) return [];
+      const limit =
+        searchOptions.limit !== undefined
+          ? Math.max(0, searchOptions.limit)
+          : DEFAULT_SEARCH_LIMIT;
+      if (limit === 0) return [];
+
+      const scope = searchOptions.scope ?? 'all';
+      const lowerTerms = terms.map((term) => term.toLowerCase());
+      const matches: MessageSearchResult[] = [];
+
+      const sorted = [...messages].sort((a, b) => b.seq - a.seq);
+      for (const message of sorted) {
+        if (searchOptions.conversationId !== undefined && message.conversationId !== searchOptions.conversationId) {
+          continue;
+        }
+        const conversation = conversations.get(message.conversationId);
+        if (!conversation) continue;
+        if ((scope === 'main' || scope === 'side') && conversation.kind !== scope) {
+          continue;
+        }
+        const lowerContent = message.content.toLowerCase();
+        if (!lowerTerms.every((term) => lowerContent.includes(term))) {
+          continue;
+        }
+        matches.push({
+          message: { ...message },
+          conversationId: message.conversationId,
+          conversationKind: conversation.kind,
+          ...(conversation.title !== undefined ? { conversationTitle: conversation.title } : {}),
+          snippet: buildSnippet(message.content, terms),
+        });
+        if (matches.length >= limit) break;
+      }
+
+      return matches;
     },
 
     latestSeq() {
@@ -1665,6 +2515,135 @@ export function createInMemoryConversationStore(
           attachment.messageId = messageId;
         }
       }
+    },
+
+    getActiveSegment(conversationId, backend) {
+      const matching = [...segments.values()]
+        .filter(
+          (seg) =>
+            seg.conversationId === conversationId &&
+            seg.status === 'active' &&
+            (backend === undefined || seg.backend === backend),
+        )
+        .sort((a, b) => b.segmentIndex - a.segmentIndex);
+      return matching[0] ? { ...matching[0] } : undefined;
+    },
+
+    listSegments(conversationId, limit) {
+      const items = [...segments.values()]
+        .filter((seg) => seg.conversationId === conversationId)
+        .sort((a, b) => b.segmentIndex - a.segmentIndex)
+        .map((seg) => ({ ...seg }));
+      return limit !== undefined ? items.slice(0, Math.max(0, limit)) : items;
+    },
+
+    createSegment(input) {
+      requireConversation(input.conversationId);
+      const existingIndexes = [...segments.values()]
+        .filter((seg) => seg.conversationId === input.conversationId)
+        .map((seg) => seg.segmentIndex);
+      const nextIndex = existingIndexes.length > 0 ? Math.max(...existingIndexes) + 1 : 1;
+      const segmentIndex = input.segmentIndex ?? nextIndex;
+      if (existingIndexes.includes(segmentIndex)) {
+        throw new Error('UNIQUE constraint failed: conversation_segments.conversation_id, conversation_segments.segment_index');
+      }
+      const record: ConversationSegmentRecord = {
+        id: input.id ?? randomUUID(),
+        conversationId: input.conversationId,
+        segmentIndex,
+        backend: input.backend,
+        sessionId: input.sessionId,
+        ...(input.resumeRef !== undefined ? { resumeRef: input.resumeRef } : {}),
+        model: input.model,
+        status: input.status ?? 'active',
+        startSeq: input.startSeq,
+        turnCount: input.turnCount ?? 0,
+        lastInputTokens: input.lastInputTokens ?? 0,
+        lastCacheReadTokens: input.lastCacheReadTokens ?? 0,
+        lastCacheWriteTokens: input.lastCacheWriteTokens ?? 0,
+        ...(input.handoffSummary !== undefined ? { handoffSummary: input.handoffSummary } : {}),
+        ...(input.lastTurnAt !== undefined ? { lastTurnAt: input.lastTurnAt } : {}),
+        createdAt: input.createdAt ?? Date.now(),
+      };
+      segments.set(record.id, record);
+      return { ...record };
+    },
+
+    updateSegment(id, patch) {
+      const existing = segments.get(id);
+      if (!existing) return undefined;
+      if (patch.sessionId !== undefined) existing.sessionId = patch.sessionId;
+      if (patch.resumeRef !== undefined) {
+        if (patch.resumeRef === null) delete existing.resumeRef;
+        else existing.resumeRef = patch.resumeRef;
+      }
+      if (patch.model !== undefined) existing.model = patch.model;
+      if (patch.status !== undefined) existing.status = patch.status;
+      if (patch.endSeq !== undefined) {
+        if (patch.endSeq === null) delete existing.endSeq;
+        else existing.endSeq = patch.endSeq;
+      }
+      if (patch.turnCount !== undefined) existing.turnCount = patch.turnCount;
+      if (patch.lastInputTokens !== undefined) existing.lastInputTokens = patch.lastInputTokens;
+      if (patch.lastCacheReadTokens !== undefined) existing.lastCacheReadTokens = patch.lastCacheReadTokens;
+      if (patch.lastCacheWriteTokens !== undefined) existing.lastCacheWriteTokens = patch.lastCacheWriteTokens;
+      if (patch.handoffSummary !== undefined) {
+        if (patch.handoffSummary === null) delete existing.handoffSummary;
+        else existing.handoffSummary = patch.handoffSummary;
+      }
+      if (patch.lastTurnAt !== undefined) {
+        if (patch.lastTurnAt === null) delete existing.lastTurnAt;
+        else existing.lastTurnAt = patch.lastTurnAt;
+      }
+      if (patch.closedAt !== undefined) {
+        if (patch.closedAt === null) delete existing.closedAt;
+        else existing.closedAt = patch.closedAt;
+      }
+      return { ...existing };
+    },
+
+    closeSegment(id, patch = {}) {
+      const existing = segments.get(id);
+      if (!existing) return undefined;
+      existing.status = patch.status ?? 'rolled_over';
+      if (patch.endSeq !== undefined) existing.endSeq = patch.endSeq;
+      if (patch.handoffSummary !== undefined) existing.handoffSummary = patch.handoffSummary;
+      existing.closedAt = patch.closedAt ?? Date.now();
+      return { ...existing };
+    },
+
+    enqueueMainDelta(input) {
+      const record: MainPendingDeltaRecord = {
+        id: input.id ?? randomUUID(),
+        kind: input.kind,
+        ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+        summary: input.summary,
+        createdAt: input.createdAt ?? Date.now(),
+      };
+      pendingDeltas.set(record.id, record);
+      return { ...record };
+    },
+
+    listUnconsumedMainDeltas() {
+      return [...pendingDeltas.values()]
+        .filter((delta) => delta.consumedSegmentId === undefined)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .map((delta) => ({ ...delta }));
+    },
+
+    consumeMainDeltas(ids, segmentId) {
+      if (ids.length === 0) return 0;
+      const now = Date.now();
+      let consumed = 0;
+      for (const id of ids) {
+        const delta = pendingDeltas.get(id);
+        if (delta && delta.consumedSegmentId === undefined) {
+          delta.consumedSegmentId = segmentId;
+          delta.consumedAt = now;
+          consumed += 1;
+        }
+      }
+      return consumed;
     },
 
     close() {},
