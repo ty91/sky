@@ -1,8 +1,10 @@
 import { lstatSync, rmSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import net from 'node:net';
+import type { AgentBackend } from '../agents/backend/types.js';
 import type { SecretName, SettingsPatch } from '../configuration.js';
 import type { DiagnosticsReport } from '../diagnostics.js';
+import type { ModelCatalogResponse } from '../model-catalog.js';
 import { ensurePrivateSocket } from '../sky-home.js';
 import {
   ControlError,
@@ -22,6 +24,7 @@ import type {
 
 const CONTROL_REQUEST_TIMEOUT_MS = 2_000;
 const DIAGNOSTICS_REQUEST_TIMEOUT_MS = 10_000;
+const MODELS_REQUEST_TIMEOUT_MS = 15_000;
 const MAX_REQUEST_BYTES = 64 * 1024;
 
 export class DaemonAlreadyRunningError extends Error {
@@ -235,6 +238,25 @@ async function handleRequest(
   if (url.pathname === '/diagnostics') {
     if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
     writeJson(response, 200, await control.execute({ type: 'diagnostics' }));
+    return;
+  }
+
+  if (url.pathname === '/models') {
+    if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
+    const backendParam = url.searchParams.get('backend');
+    const refreshParam = url.searchParams.get('refresh');
+    const refresh = refreshParam === '1' || refreshParam === 'true';
+    writeJson(
+      response,
+      200,
+      await control.execute({
+        type: 'models.list',
+        ...(backendParam !== null && backendParam.length > 0
+          ? { backend: backendParam as AgentBackend }
+          : {}),
+        ...(refresh ? { refresh: true } : {}),
+      }),
+    );
     return;
   }
 
@@ -500,6 +522,24 @@ export function getDaemonDiagnostics(socketFile: string): Promise<DiagnosticsRep
     200,
     undefined,
     DIAGNOSTICS_REQUEST_TIMEOUT_MS,
+  );
+}
+
+export function getModels(
+  socketFile: string,
+  options: { backend?: AgentBackend; refresh?: boolean } = {},
+): Promise<ModelCatalogResponse> {
+  const query = new URLSearchParams();
+  if (options.backend) query.set('backend', options.backend);
+  if (options.refresh) query.set('refresh', '1');
+  const suffix = query.size > 0 ? `?${query}` : '';
+  return requestJson(
+    socketFile,
+    'GET',
+    `/models${suffix}`,
+    200,
+    undefined,
+    MODELS_REQUEST_TIMEOUT_MS,
   );
 }
 

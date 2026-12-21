@@ -1,3 +1,6 @@
+import { isAgentBackend } from '../agents/backend/registry.js';
+import type { AgentBackend } from '../agents/backend/types.js';
+import type { ModelCatalogResponse } from '../model-catalog.js';
 import {
   ConfigurationError,
   type ConfigurationErrorCode,
@@ -64,6 +67,9 @@ export type ControlDependencies = {
     get(): ConnectionsSnapshot;
     check(target: ConnectionTarget): Promise<ConnectionsSnapshot>;
   };
+  models?: {
+    list(options?: { backend?: AgentBackend; refresh?: boolean }): Promise<ModelCatalogResponse>;
+  };
   configuration?: {
     get(): ControlConfiguration;
     patch(expectedRevision: number, patch: SettingsPatch): ControlConfiguration;
@@ -100,6 +106,7 @@ export type ControlExecuteRequest =
   | { type: 'workspace.memory.file'; path: string }
   | { type: 'connections.get' }
   | { type: 'connections.check'; target: ConnectionTarget }
+  | { type: 'models.list'; backend?: AgentBackend; refresh?: boolean }
   | { type: 'configuration.get' }
   | { type: 'configuration.patch'; body: ConfigurationPatchBody }
   | { type: 'secret.put'; name: SecretName; body: SecretValueBody }
@@ -139,6 +146,8 @@ export type ControlExecuteResult<Request extends ControlExecuteRequest> =
                     ? MemoryDocumentSnapshot
                     : Request extends { type: 'connections.get' } | { type: 'connections.check' }
                   ? ConnectionsSnapshot
+                  : Request extends { type: 'models.list' }
+                    ? ModelCatalogResponse
                   : Request extends
                       | { type: 'configuration.get' }
                       | { type: 'configuration.patch' }
@@ -460,6 +469,17 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
               throw new ControlError('invalid_value');
             }
             return asResult<Request>(await dependencies.connections.check(request.target));
+          case 'models.list':
+            if (!dependencies.models) throw new ControlError('not_found');
+            if (request.backend !== undefined && !isAgentBackend(request.backend)) {
+              throw new ControlError('invalid_value');
+            }
+            return asResult<Request>(
+              await dependencies.models.list({
+                ...(request.backend !== undefined ? { backend: request.backend } : {}),
+                ...(request.refresh !== undefined ? { refresh: request.refresh } : {}),
+              }),
+            );
           case 'configuration.get':
             if (!dependencies.configuration) throw new ControlError('not_found');
             return asResult<Request>(dependencies.configuration.get());

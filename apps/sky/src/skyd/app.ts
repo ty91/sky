@@ -69,6 +69,10 @@ import {
   createConnections,
   type ConnectionsOptions,
 } from '../connections.js';
+import {
+  createModelCatalog,
+  type ModelCatalogOptions,
+} from '../model-catalog.js';
 import { createSkydClaudeDiagnostics } from './claude-diagnostics.js';
 import { PRODUCT_VERSION } from '../product-version.js';
 import { RUNTIME_KIND } from '../runtime-identity.js';
@@ -122,6 +126,7 @@ export type StartSkydOptions = {
         detectMagicDnsName?: () => Promise<string | null>;
       };
   connections?: Omit<ConnectionsOptions, 'homeDir'>;
+  modelCatalog?: Omit<ModelCatalogOptions, 'homeDir' | 'skyHome'>;
   configurationEnv?: NodeJS.ProcessEnv;
 };
 
@@ -257,6 +262,12 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     homeDir: options.homeDir ?? os.homedir(),
     skyHome: paths,
     ...options.connections,
+    claudeDiagnostics,
+  });
+  const modelCatalog = createModelCatalog(configuration, {
+    skyHome: paths,
+    homeDir: options.homeDir ?? os.homedir(),
+    ...options.modelCatalog,
     claudeDiagnostics,
   });
   const scheduledJobStore = openScheduledJobStore(paths);
@@ -430,6 +441,9 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     readWorkspaceMemoryFile: (relativePath) =>
       readWorkspaceMemoryFile(configuration.inspect().public.settings.workspace, relativePath),
     connections,
+    models: {
+      list: (listOptions) => modelCatalog.list(listOptions),
+    },
     configuration: {
       get: () => controlConfiguration(configuration.inspect()),
       patch: (expectedRevision, patch) => {
@@ -440,11 +454,13 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       setSecret: (name, value) => {
         const updated = controlConfiguration(configuration.setSecret(name, value));
         connections.invalidate(connectionTargetForSecret(name));
+        modelCatalog.invalidate('claude-agent-sdk');
         return updated;
       },
       deleteSecret: (name) => {
         const updated = controlConfiguration(configuration.deleteSecret(name));
         connections.invalidate(connectionTargetForSecret(name));
+        modelCatalog.invalidate('claude-agent-sdk');
         return updated;
       },
     },

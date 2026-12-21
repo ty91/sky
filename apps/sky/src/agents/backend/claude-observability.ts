@@ -18,7 +18,7 @@ export type ClaudeQueryDiagnostics = {
   schedule?: (delayMs: number, callback: () => void) => () => void;
 };
 
-export type ClaudeQueryPurpose = 'conversation_turn' | 'connection_check';
+export type ClaudeQueryPurpose = 'conversation_turn' | 'connection_check' | 'model_catalog';
 
 type ClaudeQueryAttempt = {
   queryCreated(): void;

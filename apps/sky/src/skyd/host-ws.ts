@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import type { AgentBackend } from '../agents/backend/types.js';
 import type { SecretName, SettingsPatch } from '../configuration.js';
 import type { HostEvent, HostEventBus } from '../conversation/events.js';
 import {
@@ -778,6 +779,18 @@ export function createHostWebSocketHandler(
 
       case 'get_diagnostics':
         return control.execute({ type: 'diagnostics' });
+
+      case 'get_models': {
+        const backend = parseOptionalString(payload.backend, 'backend');
+        if (payload.refresh !== undefined && typeof payload.refresh !== 'boolean') {
+          throw new ControlError('invalid_request', { field: 'refresh' });
+        }
+        return control.execute({
+          type: 'models.list',
+          ...(backend !== undefined ? { backend: backend as AgentBackend } : {}),
+          ...(payload.refresh !== undefined ? { refresh: payload.refresh } : {}),
+        });
+      }
 
       case 'list_scheduled_jobs':
         return control.execute({ type: 'scheduler.jobs.list' });

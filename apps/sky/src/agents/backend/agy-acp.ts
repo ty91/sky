@@ -17,7 +17,8 @@ import {
   ensurePrivateFile,
   type SkyHome,
 } from '../../sky-home.js';
-import type { AgentEffort } from '../effort.js';
+import { AGENT_EFFORT_LEVELS, type AgentEffort } from '../effort.js';
+import type { ModelCatalogEntry } from '../../model-catalog.js';
 import type { AgentConfig } from '../types.js';
 import { spawnAcpClient, type AcpClient, type AcpSpawnFn } from './acp/client.js';
 import {
@@ -140,6 +141,15 @@ export type AgyAcpBackendInspection = {
 export type InspectAgyAcpBackendOptions = {
   settings: PublicSettings;
   skyHome?: SkyHome;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  timeoutMs?: number;
+  deps?: Partial<AgyAcpBackendDeps>;
+};
+
+export type ListAgyAcpModelsOptions = {
+  skyHome?: SkyHome;
+  cwd: string;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   timeoutMs?: number;
@@ -1208,6 +1218,171 @@ export async function inspectAgyAcpBackend(
       effort: settings.effort,
       credentialSource: null,
     };
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+function extractAgyAcpModels(
+  sessionResult: AcpSessionInitResponse | undefined,
+): ModelCatalogEntry[] {
+  const availableModels = Array.isArray(sessionResult?.models?.availableModels)
+    ? sessionResult.models.availableModels
+    : undefined;
+  const availableModelIds = new Set<string>();
+  if (availableModels) {
+    for (const entry of availableModels) {
+      if (typeof entry?.modelId === 'string' && entry.modelId.length > 0) {
+        availableModelIds.add(entry.modelId);
+      }
+    }
+  }
+  const hasAvailableModels = availableModels !== undefined && availableModels.length > 0;
+  const modelOption = findConfigOption(sessionResult?.configOptions, 'model');
+  const thoughtOption = findConfigOption(sessionResult?.configOptions, 'thought_level');
+
+  if (modelOption && Array.isArray(modelOption.options) && modelOption.options.length > 0) {
+    const currentModelValue =
+      typeof modelOption.currentValue === 'string' ? modelOption.currentValue : undefined;
+    const seen = new Set<string>();
+    const entries: ModelCatalogEntry[] = [];
+
+    for (const choice of modelOption.options) {
+      if (typeof choice.value !== 'string' || choice.value.length === 0 || seen.has(choice.value)) {
+        continue;
+      }
+      seen.add(choice.value);
+      const value = choice.value;
+      const name =
+        typeof choice.name === 'string' && choice.name.length > 0 ? choice.name : value;
+
+      const variantEfforts = AGENT_EFFORT_LEVELS.filter((effort) =>
+        availableModelIds.has(`${value}-${effort}`),
+      );
+      const hasAnyVariant = [...availableModelIds].some((id) => id.startsWith(`${value}-`));
+
+      let supportedEfforts: AgentEffort[] | undefined;
+      if (variantEfforts.length > 0) {
+        supportedEfforts = [...variantEfforts];
+      } else if (
+        !hasAnyVariant &&
+        value === currentModelValue &&
+        thoughtOption &&
+        Array.isArray(thoughtOption.options)
+      ) {
+        supportedEfforts = AGENT_EFFORT_LEVELS.filter((effort) =>
+          optionChoicesContain(thoughtOption, effort),
+        );
+      } else if (hasAvailableModels) {
+        supportedEfforts = [];
+      }
+
+      entries.push({
+        id: `${AGY_MODEL_PROVIDER}/${value}`,
+        name,
+        ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
+      });
+    }
+
+    return entries;
+  }
+
+  if (availableModels && availableModels.length > 0) {
+    const currentModelId =
+      typeof sessionResult?.models?.currentModelId === 'string'
+        ? sessionResult.models.currentModelId
+        : undefined;
+    const seen = new Set<string>();
+    const entries: ModelCatalogEntry[] = [];
+
+    for (const entry of availableModels) {
+      if (
+        typeof entry?.modelId !== 'string' ||
+        entry.modelId.length === 0 ||
+        seen.has(entry.modelId)
+      ) {
+        continue;
+      }
+      seen.add(entry.modelId);
+      const value = entry.modelId;
+      const name =
+        typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : value;
+      const supportedEfforts =
+        value === currentModelId && thoughtOption && Array.isArray(thoughtOption.options)
+          ? AGENT_EFFORT_LEVELS.filter((effort) => optionChoicesContain(thoughtOption, effort))
+          : undefined;
+      entries.push({
+        id: `${AGY_MODEL_PROVIDER}/${value}`,
+        name,
+        ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
+      });
+    }
+
+    return entries;
+  }
+
+  return [];
+}
+
+export async function listAgyAcpModels(
+  options: ListAgyAcpModelsOptions,
+): Promise<ModelCatalogEntry[]> {
+  const resolvedDeps: AgyAcpBackendDeps = { ...DEFAULT_AGY_DEPS, ...options.deps };
+  const baseEnv = options.env ?? resolvedDeps.env ?? process.env;
+  const homeDir = options.homeDir ?? resolvedDeps.homeDir;
+  const timeoutMs = options.timeoutMs ?? 12_000;
+
+  const executable = resolvedDeps.resolveExecutable({ env: baseEnv, homeDir });
+  if (!executable) {
+    throw new Error('Antigravity CLI (agy) executable was not found.');
+  }
+
+  const skyHome =
+    options.skyHome ?? resolvedDeps.skyHome ?? createSkyHome({ env: baseEnv, homeDir });
+  const profileName = writeAgyProfile(skyHome.agyDir, []);
+  const client = resolvedDeps.spawnAcpClient({
+    command: executable,
+    args: buildAgySpawnArgs(skyHome.agyDir, profileName),
+    cwd: options.cwd,
+    env: sanitizeAgyEnv(baseEnv),
+    spawn: resolvedDeps.spawn,
+    requestTimeoutMs: timeoutMs,
+  });
+
+  const startedAt = Date.now();
+  const remainingMs = (): number => Math.max(1, timeoutMs - (Date.now() - startedAt));
+
+  try {
+    await client.request(
+      'initialize',
+      {
+        protocolVersion: AGY_PROTOCOL_VERSION,
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        clientInfo: { name: 'sky', version: PRODUCT_VERSION },
+      },
+      remainingMs(),
+    );
+
+    await client.request('authenticate', { methodId: 'oauth-personal' }, remainingMs());
+
+    const sessionResult = await client.request<AcpSessionInitResponse>(
+      'session/new',
+      {
+        cwd: options.cwd,
+        mcpServers: [],
+        _meta: {
+          antigravity: {
+            systemPrompt: { append: '' },
+          },
+        },
+      },
+      remainingMs(),
+    );
+
+    return extractAgyAcpModels(sessionResult);
   } finally {
     await client.close().catch(() => {});
   }

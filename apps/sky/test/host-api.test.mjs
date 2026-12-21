@@ -584,6 +584,22 @@ test('host WebSocket supports 2-tier subscriptions, streaming, idempotency, abor
       port: 0,
       detectMagicDnsName: async () => null,
     },
+    modelCatalog: {
+      listClaudeModels: async () => [
+        {
+          id: 'anthropic/claude-opus-5-5',
+          name: 'Claude Opus 5.5',
+          supportedEfforts: ['medium', 'high', 'xhigh'],
+        },
+      ],
+      listPiModels: async () => [
+        {
+          id: 'openai/gpt-5',
+          name: 'GPT-5',
+          supportedEfforts: ['medium', 'high', 'xhigh'],
+        },
+      ],
+    },
     runtimeDependencies: {
       createSession: createFakeSessionFactory(
         async (text, emit) => {
@@ -836,6 +852,46 @@ test('host WebSocket supports 2-tier subscriptions, streaming, idempotency, abor
     const diag = await clientA.sendCommand('dg-1', 'get_diagnostics');
     assert.equal(diag.ok, true);
     assert.ok(Array.isArray(diag.result.checks));
+
+    const modelsDefault = await clientA.sendCommand('md-1', 'get_models');
+    assert.equal(modelsDefault.ok, true);
+    assert.equal(modelsDefault.result.backend, 'claude-agent-sdk');
+    assert.equal(modelsDefault.result.source, 'live');
+    assert.deepEqual(modelsDefault.result.models, [
+      {
+        id: 'anthropic/claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        supportedEfforts: ['medium', 'high', 'xhigh'],
+      },
+    ]);
+    assert.ok(!Number.isNaN(Date.parse(modelsDefault.result.fetchedAt)));
+
+    const modelsPi = await clientA.sendCommand('md-2', 'get_models', {
+      backend: 'pi',
+      refresh: true,
+    });
+    assert.equal(modelsPi.ok, true);
+    assert.equal(modelsPi.result.backend, 'pi');
+    assert.equal(modelsPi.result.source, 'live');
+    assert.deepEqual(modelsPi.result.models, [
+      {
+        id: 'openai/gpt-5',
+        name: 'GPT-5',
+        supportedEfforts: ['medium', 'high', 'xhigh'],
+      },
+    ]);
+
+    const modelsInvalidBackend = await clientA.sendCommand('md-3', 'get_models', {
+      backend: 'not-a-backend',
+    });
+    assert.equal(modelsInvalidBackend.ok, false);
+    assert.equal(modelsInvalidBackend.error.code, 'invalid_value');
+
+    const modelsInvalidRefresh = await clientA.sendCommand('md-4', 'get_models', {
+      refresh: 'yes',
+    });
+    assert.equal(modelsInvalidRefresh.ok, false);
+    assert.equal(modelsInvalidRefresh.error.code, 'invalid_request');
 
     const jobs = await clientA.sendCommand('jb-1', 'list_scheduled_jobs');
     assert.equal(jobs.ok, true);
