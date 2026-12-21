@@ -1,5 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 private struct ExportableAttachmentDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
@@ -36,6 +39,9 @@ public struct ConversationDetailView: View {
     @State private var isShowingExporter = false
     @State private var downloadingAttachmentId: String?
     @FocusState private var isComposerFocused: Bool
+    #if os(iOS)
+    @StateObject private var keyboardScrollTracker = SkyKeyboardScrollTracker()
+    #endif
 
     private static let bottomAnchorId = "sky-conversation-bottom-anchor"
 
@@ -116,9 +122,15 @@ public struct ConversationDetailView: View {
                                         .controlSize(.small)
                                 } else {
                                     Text("이전 메시지 불러오기")
+                                        .font(.footnote.weight(.medium))
+                                        .foregroundStyle(SkyPalette.primaryInk)
                                 }
                             }
-                            .buttonStyle(.bordered)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule(style: .continuous).fill(SkyPalette.subtleFill))
+                            .overlay(Capsule(style: .continuous).strokeBorder(SkyPalette.cardBorder, lineWidth: 1))
+                            .buttonStyle(.plain)
                             .disabled(store.loadingOlder)
                             Spacer()
                         }
@@ -131,7 +143,7 @@ public struct ConversationDetailView: View {
                                 Spacer()
                                 Text(SkyUIFormatters.chatTimestampDivider(fromMillis: message.createdAt))
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(SkyPalette.tertiaryInk)
                                 Spacer()
                             }
                             .padding(.top, index == 0 ? 4 : 12)
@@ -183,9 +195,23 @@ public struct ConversationDetailView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 16)
+                #if os(iOS)
+                .background(
+                    SkyScrollViewAnchorView(
+                        onResolve: { scrollView in
+                            keyboardScrollTracker.attach(to: scrollView)
+                        },
+                        onLayoutChange: {
+                            keyboardScrollTracker.syncWithScrollView()
+                        }
+                    )
+                )
+                #endif
             }
+            .background(SkyPalette.canvasBackground.ignoresSafeArea())
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
+            .modifier(SkyKeyboardScrollViewportModifier(tracker: keyboardScrollTracker))
             #endif
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 composerDock
@@ -481,10 +507,10 @@ private struct MessageBubbleView: View {
                         Text(badge.text)
                             .font(.caption2.weight(.semibold))
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SkyPalette.secondaryInk)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                    .background(Capsule().fill(SkyPalette.subtleFill))
                 }
 
                 if let tools = activeTurn?.tools, !tools.isEmpty {
@@ -497,7 +523,7 @@ private struct MessageBubbleView: View {
                             Text(displayContent)
                                 .lineSpacing(3)
                                 .textSelection(.enabled)
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(SkyPalette.userBubbleForeground)
                                 .contextMenu {
                                     if canCopyContent {
                                         copyMenuItem
@@ -508,7 +534,7 @@ private struct MessageBubbleView: View {
                                 source: displayContent,
                                 copyText: canCopyContent ? displayContent : nil
                             )
-                            .foregroundStyle(Color.primary)
+                            .foregroundStyle(SkyPalette.primaryInk)
                         }
                     }
                     .padding(.horizontal, 13)
@@ -546,9 +572,10 @@ private struct MessageBubbleView: View {
                                         .font(.caption)
                                         .lineLimit(1)
                                 }
+                                .foregroundStyle(SkyPalette.primaryInk)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                                .background(Capsule().fill(SkyPalette.subtleFill))
                             }
                             .buttonStyle(.plain)
                         }
@@ -558,7 +585,7 @@ private struct MessageBubbleView: View {
                 if message.status == .interrupted || message.status == .failed {
                     Text(message.status == .interrupted ? "중단됨" : "실패")
                         .font(.caption2)
-                        .foregroundStyle(message.status == .failed ? .red : .secondary)
+                        .foregroundStyle(message.status == .failed ? SkyPalette.statusRed : SkyPalette.secondaryInk)
                 }
             }
 
@@ -570,7 +597,7 @@ private struct MessageBubbleView: View {
 
     private var bubbleBackground: some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(isUser ? Color.accentColor : Color.secondary.opacity(0.14))
+            .fill(isUser ? SkyPalette.userBubble : SkyPalette.assistantBubble)
     }
 
     private var copyMenuItem: some View {
@@ -594,11 +621,12 @@ private struct StreamingBubbleView: View {
                 }
                 if !text.isEmpty {
                     SkyMarkdownView(source: text)
+                        .foregroundStyle(SkyPalette.primaryInk)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 9)
                         .background(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.secondary.opacity(0.14))
+                                .fill(SkyPalette.assistantBubble)
                         )
                 }
             }
@@ -659,7 +687,7 @@ private struct QueuedMessagesSectionView: View {
                         Image(systemName: showAll ? "chevron.up" : "chevron.down")
                             .font(.caption2.weight(.semibold))
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SkyPalette.secondaryInk)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                 }
@@ -696,10 +724,10 @@ private struct QueuedMessageRowView: View {
                                         .font(.caption.weight(.medium))
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(isEditing ? Color.primary : Color.secondary)
+                                .foregroundStyle(isEditing ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                                .background(Capsule().fill(SkyPalette.subtleFill))
                             }
                         }
                     }
@@ -707,7 +735,7 @@ private struct QueuedMessageRowView: View {
                     if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(item.text)
                             .lineSpacing(3)
-                            .foregroundStyle(isEditing ? Color.primary : Color.secondary)
+                            .foregroundStyle(isEditing ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
                             .multilineTextAlignment(.leading)
                             .textSelection(.enabled)
                     }
@@ -718,8 +746,8 @@ private struct QueuedMessageRowView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(
                             isEditing
-                                ? Color.accentColor.opacity(0.75)
-                                : Color.secondary.opacity(0.45),
+                                ? SkyPalette.primaryInk.opacity(0.55)
+                                : SkyPalette.tertiaryInk.opacity(0.55),
                             style: StrokeStyle(lineWidth: 1, dash: [4, 3])
                         )
                 )
@@ -728,11 +756,11 @@ private struct QueuedMessageRowView: View {
                     if isEditing {
                         Text("편집 중")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(SkyPalette.primaryInk)
 
                         Button("취소", action: onCancelEdit)
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(SkyPalette.secondaryInk)
                             .buttonStyle(.plain)
                     } else {
                         Button(action: onSendNow) {
@@ -742,10 +770,10 @@ private struct QueuedMessageRowView: View {
                                 Text("바로 보내기")
                                     .font(.caption.weight(.medium))
                             }
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(SkyPalette.secondaryInk)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                            .background(Capsule().fill(SkyPalette.subtleFill))
                         }
                         .buttonStyle(.plain)
                         .disabled(isBusy)
@@ -754,9 +782,9 @@ private struct QueuedMessageRowView: View {
                         Button(action: onEdit) {
                             Image(systemName: "pencil")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(SkyPalette.secondaryInk)
                                 .frame(width: 24, height: 24)
-                                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                                .background(Circle().fill(SkyPalette.subtleFill))
                         }
                         .buttonStyle(.plain)
                         .disabled(isBusy)
@@ -765,9 +793,9 @@ private struct QueuedMessageRowView: View {
                         Button(action: onRemove) {
                             Image(systemName: "xmark")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(SkyPalette.secondaryInk)
                                 .frame(width: 24, height: 24)
-                                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                                .background(Circle().fill(SkyPalette.subtleFill))
                         }
                         .buttonStyle(.plain)
                         .disabled(isBusy)
@@ -795,21 +823,271 @@ private struct ToolActivityStripView: View {
                         case .completed:
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.caption)
-                                .foregroundStyle(.green)
+                                .foregroundStyle(SkyPalette.statusGreen)
                         case .error:
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(SkyPalette.statusRed)
                         }
                         Text(tool.summary.map { "\(tool.toolName): \($0)" } ?? tool.toolName)
                             .font(.caption)
+                            .foregroundStyle(SkyPalette.secondaryInk)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    .background(Capsule().fill(SkyPalette.subtleFill))
                 }
             }
         }
     }
 }
+
+enum SkyKeyboardScrollMath {
+    static func targetOffsetY(
+        currentY: CGFloat,
+        previousBottomEdge: CGFloat,
+        newBottomEdge: CGFloat,
+        topInset: CGFloat,
+        contentHeight: CGFloat
+    ) -> CGFloat? {
+        let delta = previousBottomEdge - newBottomEdge
+        guard delta > 0.5 else {
+            return nil
+        }
+
+        let minY = -topInset
+        let maxY = max(minY, contentHeight - newBottomEdge)
+        let targetY = min(maxY, max(minY, currentY + delta))
+
+        guard abs(targetY - currentY) > 0.5 else {
+            return nil
+        }
+
+        return targetY
+    }
+}
+
+#if os(iOS)
+private struct SkyScrollViewportMetrics: Equatable, Sendable {
+    let width: CGFloat
+    let boundsHeight: CGFloat
+    let containerHeight: CGFloat
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+}
+
+@MainActor
+private final class SkyKeyboardScrollTracker: ObservableObject {
+    private weak var scrollView: UIScrollView?
+    private var lastWidth: CGFloat?
+    private var lastBottomVisibleEdge: CGFloat?
+    private var lastKeyboardDuration: TimeInterval = 0.25
+    private var lastKeyboardCurveOptions: UIView.AnimationOptions = UIView.AnimationOptions(rawValue: 7 << 16)
+    private var lastKeyboardEventTime: CFTimeInterval = 0
+    nonisolated(unsafe) private var keyboardObserver: NSObjectProtocol?
+
+    init() {
+        keyboardObserver = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) ?? 0.25
+            let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.lastKeyboardDuration = duration
+                self.lastKeyboardCurveOptions = UIView.AnimationOptions(rawValue: curve << 16)
+                self.lastKeyboardEventTime = CACurrentMediaTime()
+                self.syncWithScrollView()
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncWithScrollView()
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let keyboardObserver {
+            NotificationCenter.default.removeObserver(keyboardObserver)
+        }
+    }
+
+    func attach(to scrollView: UIScrollView) {
+        if self.scrollView !== scrollView {
+            self.scrollView = scrollView
+            self.lastWidth = nil
+            self.lastBottomVisibleEdge = nil
+        }
+        syncWithScrollView()
+    }
+
+    func syncWithScrollView() {
+        guard let scrollView, scrollView.bounds.height > 0, scrollView.bounds.width > 0 else {
+            return
+        }
+
+        let width = scrollView.bounds.width
+        let bottomVisibleEdge = scrollView.bounds.height - scrollView.adjustedContentInset.bottom
+
+        guard let previousWidth = lastWidth, let previousBottomEdge = lastBottomVisibleEdge else {
+            lastWidth = width
+            lastBottomVisibleEdge = bottomVisibleEdge
+            return
+        }
+
+        if abs(width - previousWidth) > 0.5 {
+            lastWidth = width
+            lastBottomVisibleEdge = bottomVisibleEdge
+            return
+        }
+
+        let delta = previousBottomEdge - bottomVisibleEdge
+        guard abs(delta) > 0.5 else {
+            return
+        }
+
+        lastBottomVisibleEdge = bottomVisibleEdge
+
+        guard !scrollView.isDragging, !scrollView.isTracking else {
+            return
+        }
+
+        guard let targetY = SkyKeyboardScrollMath.targetOffsetY(
+            currentY: scrollView.contentOffset.y,
+            previousBottomEdge: previousBottomEdge,
+            newBottomEdge: bottomVisibleEdge,
+            topInset: scrollView.adjustedContentInset.top,
+            contentHeight: scrollView.contentSize.height
+        ) else {
+            return
+        }
+
+        let targetOffset = CGPoint(x: scrollView.contentOffset.x, y: targetY)
+
+        if UIView.inheritedAnimationDuration > 0 {
+            scrollView.contentOffset = targetOffset
+            return
+        }
+
+        let elapsedSinceKeyboard = CACurrentMediaTime() - lastKeyboardEventTime
+        if elapsedSinceKeyboard < 0.35 && lastKeyboardDuration > 0 {
+            UIView.animate(
+                withDuration: lastKeyboardDuration,
+                delay: 0,
+                options: [lastKeyboardCurveOptions, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                scrollView.contentOffset = targetOffset
+            }
+        } else {
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                scrollView.contentOffset = targetOffset
+            }
+        }
+    }
+}
+
+private struct SkyKeyboardScrollViewportModifier: ViewModifier {
+    @ObservedObject var tracker: SkyKeyboardScrollTracker
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollGeometryChange(for: SkyScrollViewportMetrics.self) { geometry in
+                    SkyScrollViewportMetrics(
+                        width: geometry.bounds.width,
+                        boundsHeight: geometry.bounds.height,
+                        containerHeight: geometry.containerSize.height,
+                        topInset: geometry.contentInsets.top,
+                        bottomInset: geometry.contentInsets.bottom
+                    )
+                } action: { _, _ in
+                    tracker.syncWithScrollView()
+                }
+        } else {
+            content
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onChange(of: proxy.size) { _ in
+                                tracker.syncWithScrollView()
+                            }
+                            .onChange(of: proxy.safeAreaInsets) { _ in
+                                tracker.syncWithScrollView()
+                            }
+                    }
+                )
+        }
+    }
+}
+
+private struct SkyScrollViewAnchorView: UIViewRepresentable {
+    let onResolve: (UIScrollView) -> Void
+    let onLayoutChange: () -> Void
+
+    func makeUIView(context: Context) -> ScrollViewFinderUIView {
+        let view = ScrollViewFinderUIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onResolve = onResolve
+        view.onLayoutChange = onLayoutChange
+        return view
+    }
+
+    func updateUIView(_ uiView: ScrollViewFinderUIView, context: Context) {
+        uiView.onResolve = onResolve
+        uiView.onLayoutChange = onLayoutChange
+        uiView.resolveScrollViewIfNeeded()
+    }
+}
+
+private final class ScrollViewFinderUIView: UIView {
+    var onResolve: ((UIScrollView) -> Void)?
+    var onLayoutChange: (() -> Void)?
+    private weak var resolvedScrollView: UIScrollView?
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        resolveScrollViewIfNeeded()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        resolveScrollViewIfNeeded()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        resolveScrollViewIfNeeded()
+        onLayoutChange?()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        resolveScrollViewIfNeeded()
+        onLayoutChange?()
+    }
+
+    func resolveScrollViewIfNeeded() {
+        if let resolvedScrollView {
+            onResolve?(resolvedScrollView)
+            return
+        }
+        var current = superview
+        while let candidate = current {
+            if let scrollView = candidate as? UIScrollView {
+                resolvedScrollView = scrollView
+                onResolve?(scrollView)
+                return
+            }
+            current = candidate.superview
+        }
+    }
+}
+#endif

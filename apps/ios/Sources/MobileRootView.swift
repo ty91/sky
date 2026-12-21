@@ -54,33 +54,36 @@ struct MobileRootView: View {
             }
         }
         .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
-            switch sheet {
-            case .navigation:
-                MobileNavigationSheet(
-                    store: store,
-                    selectedDestination: currentActiveDestination,
-                    onSelectDestination: { destination in
-                        activeSheet = nil
-                        navigate(to: destination)
-                    },
-                    onOpenQuickSideChat: {
-                        pendingSheet = .quickSideChat
-                        activeSheet = nil
-                    },
-                    onOpenSettings: {
-                        pendingSheet = .operations
-                        activeSheet = nil
+            Group {
+                switch sheet {
+                case .navigation:
+                    MobileNavigationSheet(
+                        store: store,
+                        selectedDestination: currentActiveDestination,
+                        onSelectDestination: { destination in
+                            activeSheet = nil
+                            navigate(to: destination)
+                        },
+                        onOpenQuickSideChat: {
+                            pendingSheet = .quickSideChat
+                            activeSheet = nil
+                        },
+                        onOpenSettings: {
+                            pendingSheet = .operations
+                            activeSheet = nil
+                        }
+                    )
+                case .quickSideChat:
+                    MobileQuickSideChatSheet(store: store)
+                case .operations:
+                    MobileOperationsSheetContainer(store: store)
+                case .qrScanner:
+                    QRScannerView { payload in
+                        handleScannedPayload(payload)
                     }
-                )
-            case .quickSideChat:
-                MobileQuickSideChatSheet(store: store)
-            case .operations:
-                MobileOperationsSheetContainer(store: store)
-            case .qrScanner:
-                QRScannerView { payload in
-                    handleScannedPayload(payload)
                 }
             }
+            .tint(SkyPalette.primaryInk)
         }
         .alert(
             "연결 오류",
@@ -440,13 +443,13 @@ struct MobileRootView: View {
 private func connectionStatusColor(for state: SkyConnectionState) -> Color {
     switch state {
     case .connected:
-        return .green
+        return SkyPalette.statusGreen
     case .connecting:
-        return .orange
+        return SkyPalette.statusAmber
     case .disconnected:
-        return .secondary
+        return SkyPalette.tertiaryInk
     case .error, .revoked:
-        return .red
+        return SkyPalette.statusRed
     }
 }
 
@@ -547,7 +550,7 @@ private struct MobileMainThreadView: View {
                         await store.connectSavedProfile()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SkyProminentButtonStyle())
             case .revoked:
                 EmptyView()
             }
@@ -770,9 +773,12 @@ private struct MobileNavigationListView: View {
             onSelectDestination(destination)
         } label: {
             HStack(spacing: 10) {
-                Label(title, systemImage: systemImage)
+                Image(systemName: systemImage)
+                    .foregroundStyle(isSelected ? SkyPalette.primaryInk : SkyPalette.secondaryInk)
+                    .frame(width: 22)
+                Text(title)
                     .font(.body.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                    .foregroundStyle(SkyPalette.primaryInk)
                 Spacer()
                 if isRunning {
                     ProgressView()
@@ -780,15 +786,16 @@ private struct MobileNavigationListView: View {
                 } else if badgeCount > 0 {
                     Text("\(badgeCount)")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SkyPalette.primaryButtonForeground)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                        .background(Capsule().fill(SkyPalette.primaryButtonFill))
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(isSelected ? SkyPalette.sidebarSelection : nil)
     }
 
     private func sideChatRowItem(_ conversation: ConversationSummary, isRunning: Bool) -> some View {
@@ -800,11 +807,11 @@ private struct MobileNavigationListView: View {
         return Button {
             onSelectDestination(.sideChat(conversation.id))
         } label: {
-            MobileSideChatRow(conversation: conversation, isRunning: isRunning)
-                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            MobileSideChatRow(conversation: conversation, isRunning: isRunning, isSelected: isSelected)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(isSelected ? SkyPalette.sidebarSelection : nil)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if isArchived {
                 Button {
@@ -814,7 +821,7 @@ private struct MobileNavigationListView: View {
                 } label: {
                     Label("복원", systemImage: "arrow.uturn.backward")
                 }
-                .tint(.blue)
+                .tint(SkyPalette.neutralSwipeAction)
             } else {
                 Button {
                     Task {
@@ -823,7 +830,7 @@ private struct MobileNavigationListView: View {
                 } label: {
                     Label("보관", systemImage: "archivebox")
                 }
-                .tint(.indigo)
+                .tint(SkyPalette.neutralSwipeAction)
             }
 
             Button(role: .destructive) {
@@ -842,7 +849,7 @@ private struct MobileNavigationListView: View {
             } label: {
                 Label(isPinned ? "고정 해제" : "고정", systemImage: isPinned ? "pin.slash" : "pin")
             }
-            .tint(.orange)
+            .tint(SkyPalette.statusAmber)
         }
         .contextMenu {
             Button {
@@ -928,7 +935,12 @@ private struct MobileUndoSettleBanner: View {
             Button("되돌리기") {
                 onUndo()
             }
-            .font(.subheadline.weight(.semibold))
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(SkyPalette.primaryButtonForeground)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule(style: .continuous).fill(SkyPalette.primaryButtonFill))
+            .buttonStyle(.plain)
 
             Button {
                 onDismiss()
@@ -1034,6 +1046,7 @@ private struct MobileOperationsSheetContainer: View {
             }
             .sheet(isPresented: $isShowingHostManager) {
                 MobileHostProfilesSheet(store: store)
+                    .tint(SkyPalette.primaryInk)
             }
             .confirmationDialog(
                 "연결 해제",
@@ -1114,7 +1127,7 @@ private struct MobileHostProfilesSheet: View {
                                         if isActive {
                                             Image(systemName: "checkmark")
                                                 .font(.caption.weight(.semibold))
-                                                .foregroundStyle(Color.accentColor)
+                                                .foregroundStyle(SkyPalette.primaryInk)
                                         }
                                     }
                                     .contentShape(Rectangle())
@@ -1174,10 +1187,12 @@ private struct MobileHostProfilesSheet: View {
                         }
                     }
                 }
+                .tint(SkyPalette.primaryInk)
                 .sheet(isPresented: $isShowingQRScanner) {
                     QRScannerView { payload in
                         handleScannedPayload(payload)
                     }
+                    .tint(SkyPalette.primaryInk)
                 }
                 .onChange(of: store.currentProfile) { newProfile in
                     if newProfile != nil {

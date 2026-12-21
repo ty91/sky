@@ -153,33 +153,27 @@ public struct SkyComposerView: View {
     }
 
     private var primaryButtonFill: Color {
-        if colorScheme == .dark {
-            return Color(red: 0.945, green: 0.945, blue: 0.960)
-        }
-        return Color(red: 0.110, green: 0.110, blue: 0.125)
+        SkyPalette.primaryButtonFill
     }
 
     private var primaryButtonForeground: Color {
-        if colorScheme == .dark {
-            return Color(red: 0.085, green: 0.085, blue: 0.095)
-        }
-        return Color.white
+        SkyPalette.primaryButtonForeground
     }
 
     private var disabledButtonFill: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09)
+        SkyPalette.primaryInk.opacity(colorScheme == .dark ? 0.12 : 0.09)
     }
 
     private var disabledButtonForeground: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.34 : 0.30)
+        SkyPalette.primaryInk.opacity(colorScheme == .dark ? 0.34 : 0.30)
     }
 
     private var secondaryButtonFill: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08)
+        SkyPalette.subtleFill
     }
 
     private var abortButtonFill: Color {
-        Color(red: 0.88, green: 0.28, blue: 0.28)
+        SkyPalette.statusRed
     }
 
     public var body: some View {
@@ -249,11 +243,11 @@ public struct SkyComposerView: View {
             HStack(spacing: 6) {
                 Image(systemName: "pencil")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(SkyPalette.primaryInk)
 
                 Text("대기 메시지 편집 중")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SkyPalette.secondaryInk)
 
                 Spacer(minLength: 8)
 
@@ -261,7 +255,7 @@ public struct SkyComposerView: View {
                     onCancelQueuedEdit?()
                 }
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SkyPalette.secondaryInk)
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
@@ -269,7 +263,7 @@ public struct SkyComposerView: View {
             .padding(.bottom, 7)
 
             Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+                .fill(SkyPalette.hairline)
                 .frame(height: 0.5)
                 .padding(.horizontal, 12)
         }
@@ -683,22 +677,12 @@ public struct SkyComposerView: View {
 public struct SkyComposerDockBackdrop: View {
     public init() {}
 
-    private var canvasColor: Color {
-        #if os(iOS)
-        Color(uiColor: .systemBackground)
-        #elseif os(macOS)
-        Color(nsColor: .windowBackgroundColor)
-        #else
-        Color.clear
-        #endif
-    }
-
     public var body: some View {
         LinearGradient(
             stops: [
-                .init(color: canvasColor.opacity(0), location: 0),
-                .init(color: canvasColor.opacity(0.68), location: 0.35),
-                .init(color: canvasColor.opacity(0.94), location: 1),
+                .init(color: SkyPalette.canvasBackground.opacity(0), location: 0),
+                .init(color: SkyPalette.canvasBackground.opacity(0.68), location: 0.35),
+                .init(color: SkyPalette.canvasBackground.opacity(0.94), location: 1),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -730,15 +714,11 @@ private struct SkyComposerSurfaceModifier: ViewModifier {
         content: Content,
         shape: RoundedRectangle
     ) -> some View {
-        let fill: Color = colorScheme == .dark
-            ? Color(red: 0.125, green: 0.125, blue: 0.140)
-            : Color.white
-        let border = Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)
         let shadow = Color.black.opacity(colorScheme == .dark ? 0.34 : 0.08)
 
         return content
-            .background(shape.fill(fill))
-            .overlay(shape.strokeBorder(border, lineWidth: 1))
+            .background(shape.fill(SkyPalette.composerBackground))
+            .overlay(shape.strokeBorder(SkyPalette.composerBorder, lineWidth: 1))
             .shadow(color: shadow, radius: 14, y: 4)
     }
 }

@@ -93,14 +93,12 @@ struct MobileSearchView: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(
-                        Capsule().fill(
-                            result.conversationKind == .main
-                                ? Color.accentColor.opacity(0.16)
-                                : Color.secondary.opacity(0.15)
-                        )
+                    .background(Capsule().fill(SkyPalette.subtleFill))
+                    .foregroundStyle(
+                        result.conversationKind == .main
+                            ? SkyPalette.primaryInk
+                            : SkyPalette.secondaryInk
                     )
-                    .foregroundStyle(result.conversationKind == .main ? Color.accentColor : Color.secondary)
 
                 Text(conversationTitle(for: result))
                     .font(.subheadline.weight(.medium))

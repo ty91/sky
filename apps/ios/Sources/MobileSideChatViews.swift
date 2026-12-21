@@ -41,6 +41,7 @@ func formatRelativeMillis(_ millis: Double?) -> String? {
 struct MobileSideChatRow: View {
     let conversation: ConversationSummary
     let isRunning: Bool
+    var isSelected: Bool = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -49,17 +50,18 @@ struct MobileSideChatRow: View {
                     if conversation.pinnedAt != nil {
                         Image(systemName: "pin.fill")
                             .font(.caption2)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(SkyPalette.secondaryInk)
                     }
 
                     Text(displayTitle)
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(isSelected || conversation.unreadCount > 0 ? .semibold : .medium))
+                        .foregroundStyle(SkyPalette.primaryInk)
                         .lineLimit(1)
 
                     if conversation.memoryPolicy == .include {
                         Image(systemName: "brain")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(SkyPalette.secondaryInk)
                     }
 
                     Spacer(minLength: 4)
@@ -67,14 +69,14 @@ struct MobileSideChatRow: View {
                     if let timestamp = relativeTimestamp {
                         Text(timestamp)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(SkyPalette.tertiaryInk)
                     }
                 }
 
                 if let preview = conversation.lastMessagePreview, !preview.isEmpty {
                     Text(preview)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SkyPalette.secondaryInk)
                         .lineLimit(1)
                 }
             }
@@ -85,10 +87,10 @@ struct MobileSideChatRow: View {
             } else if conversation.unreadCount > 0 {
                 Text("\(conversation.unreadCount)")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(SkyPalette.primaryButtonForeground)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor))
+                    .background(Capsule().fill(SkyPalette.primaryButtonFill))
             }
         }
         .padding(.vertical, 2)
@@ -154,9 +156,10 @@ struct MobileSideChatDetailView: View {
             if showPromotedToast {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(SkyPalette.statusGreen)
                     Text("메인에 반영됨")
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(SkyPalette.primaryInk)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -290,7 +293,6 @@ struct MobileSideChatDetailView: View {
 struct MobileQuickSideChatSheet: View {
     @ObservedObject var store: SkyAppStore
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var createdConversationId: String?
     @State private var draftText: String = ""
@@ -314,20 +316,6 @@ struct MobileQuickSideChatSheet: View {
         store.isConnected && !isSending && (
             !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
         )
-    }
-
-    private var activePillFill: Color {
-        if colorScheme == .dark {
-            return Color(red: 0.945, green: 0.945, blue: 0.960)
-        }
-        return Color(red: 0.110, green: 0.110, blue: 0.125)
-    }
-
-    private var activePillForeground: Color {
-        if colorScheme == .dark {
-            return Color(red: 0.085, green: 0.085, blue: 0.095)
-        }
-        return Color.white
     }
 
     var body: some View {
@@ -356,7 +344,7 @@ struct MobileQuickSideChatSheet: View {
     }
 
     private var draftComposerView: some View {
-        Color(uiColor: .systemBackground)
+        SkyPalette.canvasBackground
             .ignoresSafeArea()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -371,17 +359,17 @@ struct MobileQuickSideChatSheet: View {
                                 Text(included ? "기억 포함" : "기억 제외")
                                     .font(.system(size: 12.5, weight: .medium))
                             }
-                            .foregroundStyle(included ? activePillForeground : .secondary)
+                            .foregroundStyle(included ? SkyPalette.primaryButtonForeground : SkyPalette.secondaryInk)
                             .padding(.horizontal, 11)
                             .frame(height: 30)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(included ? activePillFill : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                                    .fill(included ? SkyPalette.primaryButtonFill : SkyPalette.subtleFill)
                             )
                             .overlay(
                                 Capsule(style: .continuous)
                                     .strokeBorder(
-                                        included ? Color.clear : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                                        included ? Color.clear : SkyPalette.cardBorder,
                                         lineWidth: 0.5
                                     )
                             )

@@ -47,7 +47,7 @@ struct QRScannerView: View {
                                 UIApplication.shared.open(url)
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SkyProminentButtonStyle())
                     }
                 }
             }

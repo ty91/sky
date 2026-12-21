@@ -161,10 +161,10 @@ private struct ConversationRowView: View {
             } else if conversation.unreadCount > 0 {
                 Text("\(conversation.unreadCount)")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(SkyPalette.primaryButtonForeground)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor))
+                    .background(Capsule().fill(SkyPalette.primaryButtonFill))
             }
         }
         .padding(.vertical, 2)
@@ -188,10 +188,10 @@ private struct ConversationRowView: View {
                 Text("Slack DM")
             }
             .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SkyPalette.secondaryInk)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
-            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+            .background(Capsule().fill(SkyPalette.subtleFill))
         case .scheduled:
             Image(systemName: "clock")
                 .font(.caption)

@@ -169,11 +169,11 @@ struct MobileMemoryView: View {
     private func statusColor(_ status: MemoryDocumentStatus) -> Color {
         switch status {
         case .available:
-            return .green
+            return SkyPalette.statusGreen
         case .missing:
-            return .secondary
+            return SkyPalette.secondaryInk
         case .unreadable, .tooLarge:
-            return .orange
+            return SkyPalette.statusAmber
         }
     }
 

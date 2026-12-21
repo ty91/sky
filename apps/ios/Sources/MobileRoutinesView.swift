@@ -33,7 +33,7 @@ struct MobileRoutinesView: View {
                         }
                         MobileGaugeBar(
                             value: contextRatio,
-                            tint: contextRatio > 0.8 ? .orange : .accentColor
+                            tint: contextRatio > 0.8 ? SkyPalette.statusAmber : SkyPalette.primaryInk
                         )
                     }
                     .padding(.vertical, 2)
@@ -48,7 +48,7 @@ struct MobileRoutinesView: View {
                         }
                         MobileGaugeBar(
                             value: min(1.0, max(0.0, hitRate)),
-                            tint: .green
+                            tint: SkyPalette.statusGreen
                         )
                     }
                     .padding(.vertical, 2)
@@ -162,7 +162,7 @@ struct MobileRoutinesView: View {
                 if let error = task.error, !error.isEmpty {
                     Text(error)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(SkyPalette.statusRed)
                         .lineLimit(2)
                 } else if let summary = task.summary, !summary.isEmpty {
                     Text(summary)
@@ -222,7 +222,7 @@ struct MobileRoutinesView: View {
                 if let error = job.errorSummary, !error.isEmpty {
                     Text(error)
                         .font(.caption2)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(SkyPalette.statusRed)
                         .lineLimit(2)
                 }
             }
@@ -288,15 +288,15 @@ struct MobileRoutinesView: View {
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.subheadline)
-                .foregroundStyle(.green)
+                .foregroundStyle(SkyPalette.statusGreen)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.subheadline)
-                .foregroundStyle(.red)
+                .foregroundStyle(SkyPalette.statusRed)
         case .cancelled:
             Image(systemName: "slash.circle")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SkyPalette.tertiaryInk)
         }
     }
 
@@ -316,13 +316,13 @@ struct MobileRoutinesView: View {
     private func taskStatusColor(_ status: BackgroundTaskStatus) -> Color {
         switch status {
         case .running:
-            return .orange
+            return SkyPalette.statusAmber
         case .completed:
-            return .green
+            return SkyPalette.statusGreen
         case .failed:
-            return .red
+            return SkyPalette.statusRed
         case .cancelled:
-            return .secondary
+            return SkyPalette.tertiaryInk
         }
     }
 
@@ -344,15 +344,15 @@ struct MobileRoutinesView: View {
     private func jobStatusColor(_ status: ScheduledJobStatus) -> Color {
         switch status {
         case .pending:
-            return .blue
+            return SkyPalette.primaryInk
         case .running:
-            return .orange
+            return SkyPalette.statusAmber
         case .done:
-            return .green
+            return SkyPalette.statusGreen
         case .cancelled:
-            return .secondary
+            return SkyPalette.tertiaryInk
         case .failed:
-            return .red
+            return SkyPalette.statusRed
         }
     }
 }
@@ -365,7 +365,7 @@ private struct MobileGaugeBar: View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Color.secondary.opacity(0.16))
+                    .fill(SkyPalette.subtleFill)
 
                 Capsule(style: .continuous)
                     .fill(tint)

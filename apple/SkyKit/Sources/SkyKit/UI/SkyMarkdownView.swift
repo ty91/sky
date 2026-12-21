@@ -155,6 +155,7 @@ public struct SkyMarkdownView: View {
                 case .text(_, let content):
                     let textView = renderedInlineText(content)
                         .lineSpacing(3)
+                        .foregroundStyle(SkyPalette.primaryInk)
                         .textSelection(.enabled)
                     if let copyText {
                         textView.contextMenu {
@@ -197,7 +198,7 @@ private struct SkyMarkdownCodeBlockView: View {
             HStack {
                 Text(language.isEmpty ? "code" : language)
                     .font(.caption.monospaced().weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SkyPalette.secondaryInk)
                 Spacer()
                 Button {
                     SkyUIFormatters.copyToClipboard(code)
@@ -209,29 +210,32 @@ private struct SkyMarkdownCodeBlockView: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(copied ? Color.green : Color.secondary)
+                        .foregroundStyle(copied ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
 
-            Divider()
+            Rectangle()
+                .fill(SkyPalette.hairline)
+                .frame(height: 1)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
                     .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(SkyPalette.primaryInk)
                     .textSelection(.enabled)
                     .padding(10)
             }
         }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.secondary.opacity(0.08))
+                .fill(SkyPalette.codeBlockBackground)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
+                .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
         )
     }
 }

@@ -141,7 +141,7 @@ private struct AgentSettingsTabView: View {
                                 await store.requestRestart()
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SkyProminentButtonStyle())
                     }
                 }
             }
@@ -251,12 +251,12 @@ private struct PromptsTabView: View {
                             } label: {
                                 Text(label(for: role))
                                     .font(.caption.weight(isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                    .foregroundStyle(isSelected ? SkyPalette.primaryButtonForeground : SkyPalette.primaryInk)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(
                                         Capsule(style: .continuous)
-                                            .fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+                                            .fill(isSelected ? SkyPalette.primaryButtonFill : SkyPalette.subtleFill)
                                     )
                             }
                             .buttonStyle(.plain)
@@ -381,15 +381,15 @@ private struct SchedulerTabView: View {
     private func statusColor(_ status: ScheduledJobStatus) -> Color {
         switch status {
         case .pending:
-            return .blue
+            return SkyPalette.primaryInk
         case .running:
-            return .orange
+            return SkyPalette.statusAmber
         case .done:
-            return .green
+            return SkyPalette.statusGreen
         case .cancelled:
-            return .secondary
+            return SkyPalette.tertiaryInk
         case .failed:
-            return .red
+            return SkyPalette.statusRed
         }
     }
 }
@@ -472,10 +472,11 @@ private struct DevicesTabView: View {
                                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
                                 if device.isLocal {
                                     Text("Local")
-                                        .font(.caption2)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(SkyPalette.statusGreen)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                                        .background(Capsule().fill(SkyPalette.statusGreen.opacity(0.14)))
                                 }
                             }
                             Text(device.id)
@@ -606,13 +607,13 @@ private struct LogsDiagnosticsTabView: View {
     private func logLevelColor(_ level: LogLevel) -> Color {
         switch level {
         case .debug:
-            return .secondary
+            return SkyPalette.tertiaryInk
         case .info:
-            return .blue
+            return SkyPalette.primaryInk
         case .warn:
-            return .orange
+            return SkyPalette.statusAmber
         case .error:
-            return .red
+            return SkyPalette.statusRed
         }
     }
 
@@ -630,11 +631,11 @@ private struct LogsDiagnosticsTabView: View {
     private func diagnosticColor(_ status: DiagnosticStatus) -> Color {
         switch status {
         case .pass:
-            return .green
+            return SkyPalette.statusGreen
         case .warn:
-            return .orange
+            return SkyPalette.statusAmber
         case .fail:
-            return .red
+            return SkyPalette.statusRed
         }
     }
 }

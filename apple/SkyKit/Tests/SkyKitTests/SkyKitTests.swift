@@ -1925,6 +1925,76 @@ final class SkyKitTests: XCTestCase {
         XCTAssertEqual(SkyUIFormatters.tokenCount(12_500), "12.5K")
         XCTAssertEqual(SkyUIFormatters.tokenCount(1_500_000), "1.5M")
     }
+
+    func testKeyboardScrollMathShiftsBubblesUpWithoutOvershoot() {
+        XCTAssertNil(
+            SkyKeyboardScrollMath.targetOffsetY(
+                currentY: -98,
+                previousBottomEdge: 754,
+                newBottomEdge: 452,
+                topInset: 98,
+                contentHeight: 180
+            )
+        )
+
+        XCTAssertEqual(
+            SkyKeyboardScrollMath.targetOffsetY(
+                currentY: -98,
+                previousBottomEdge: 754,
+                newBottomEdge: 452,
+                topInset: 98,
+                contentHeight: 500
+            ) ?? -999,
+            48,
+            accuracy: 0.01
+        )
+
+        XCTAssertEqual(
+            SkyKeyboardScrollMath.targetOffsetY(
+                currentY: 1646,
+                previousBottomEdge: 754,
+                newBottomEdge: 452,
+                topInset: 98,
+                contentHeight: 2400
+            ) ?? -999,
+            1948,
+            accuracy: 0.01
+        )
+
+        XCTAssertEqual(
+            SkyKeyboardScrollMath.targetOffsetY(
+                currentY: 800,
+                previousBottomEdge: 754,
+                newBottomEdge: 452,
+                topInset: 98,
+                contentHeight: 2400
+            ) ?? -999,
+            1102,
+            accuracy: 0.01
+        )
+
+        XCTAssertEqual(
+            SkyKeyboardScrollMath.targetOffsetY(
+                currentY: 1948,
+                previousBottomEdge: 452,
+                newBottomEdge: 408,
+                topInset: 98,
+                contentHeight: 2400
+            ) ?? -999,
+            1992,
+            accuracy: 0.01
+        )
+
+        XCTAssertNil(
+            SkyKeyboardScrollMath.targetOffsetY(
+                currentY: 1948,
+                previousBottomEdge: 452,
+                newBottomEdge: 754,
+                topInset: 98,
+                contentHeight: 2400
+            )
+        )
+    }
 }
 
 private actor MockCommandRecorder {

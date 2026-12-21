@@ -50,7 +50,7 @@ public struct PairingConnectView: View {
             if let errorMessage, !errorMessage.isEmpty {
                 Section {
                     Text(errorMessage)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(SkyPalette.statusRed)
                 }
             }
 

@@ -13,6 +13,7 @@ struct SkyiOSApp: App {
     var body: some Scene {
         WindowGroup {
             MobileRootView(store: store)
+                .tint(SkyPalette.primaryInk)
                 .task {
                     await store.connectSavedProfile()
                 }
