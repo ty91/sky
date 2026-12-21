@@ -91,6 +91,13 @@ private struct LaunchdJob {
     }
 }
 
+private enum SocketProbeState {
+    case missing
+    case stale
+    case live
+    case unsafe
+}
+
 private struct CommandOutput {
     let status: Int32
     let stdout: String
@@ -494,25 +501,101 @@ final class LocalHostService: @unchecked Sendable {
                 return "다른 Sky 설치가 사용자 호스트 서비스를 소유하고 있습니다 (\(actual?.path ?? "unknown")). 해당 설치에서 서비스를 해제해 주세요."
             }
         } else {
-            let socketPath = skyHomeURL
-                .appendingPathComponent("run/skyd.sock", isDirectory: false)
-                .path
-            if pathExistsLstat(socketPath) {
-                return "관리되지 않는 호스트 또는 이전 소켓이 있습니다. 해당 호스트와 소켓 상태를 확인한 뒤 다시 시도해 주세요."
+            switch probeSocket(in: skyHomeURL) {
+            case .missing, .stale:
+                break
+            case .live:
+                return "관리되지 않는 호스트가 실행 중입니다. 해당 호스트를 중지한 뒤 다시 시도해 주세요."
+            case .unsafe:
+                return "안전하지 않은 호스트 소켓 경로가 있습니다. 해당 경로를 확인한 뒤 다시 시도해 주세요."
             }
         }
 
         let defaultHome = homeURL.appendingPathComponent(".sky", isDirectory: true)
         if skyHomeURL.standardizedFileURL != defaultHome.standardizedFileURL {
-            let defaultSocket = defaultHome
-                .appendingPathComponent("run/skyd.sock", isDirectory: false)
-                .path
-            if pathExistsLstat(defaultSocket) {
+            switch probeSocket(in: defaultHome) {
+            case .missing, .stale:
+                break
+            case .live, .unsafe:
                 return "기본 Sky home에 다른 호스트의 소켓이 있습니다. 기존 호스트를 먼저 중지해 주세요."
             }
         }
 
         return nil
+    }
+
+    private func probeSocket(in homeDirectory: URL) -> SocketProbeState {
+        let runDirectory = homeDirectory.appendingPathComponent("run", isDirectory: true)
+        let socketURL = runDirectory.appendingPathComponent("skyd.sock", isDirectory: false)
+        let checks: [(URL, Bool)] = [
+            (homeDirectory, false),
+            (runDirectory, false),
+            (socketURL, true),
+        ]
+        let uid = getuid()
+        for (url, expectSocket) in checks {
+            var statBuf = stat()
+            if lstat(url.path, &statBuf) != 0 {
+                return errno == ENOENT ? .missing : .unsafe
+            }
+            let fileType = statBuf.st_mode & S_IFMT
+            let isSymlink = fileType == S_IFLNK
+            let isDir = fileType == S_IFDIR
+            let isSocket = fileType == S_IFSOCK
+            if statBuf.st_uid != uid
+                || isSymlink
+                || (expectSocket && !isSocket)
+                || (!expectSocket && !isDir) {
+                return .unsafe
+            }
+        }
+
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            return .live
+        }
+        defer {
+            Darwin.close(fd)
+        }
+
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(socketURL.path.utf8)
+        let maxLength = MemoryLayout.size(ofValue: address.sun_path)
+        guard pathBytes.count < maxLength else {
+            return .unsafe
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            for (index, byte) in pathBytes.enumerated() {
+                buffer[index] = byte
+            }
+            buffer[pathBytes.count] = 0
+        }
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+
+        let connectResult = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                Darwin.connect(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        if connectResult == 0 {
+            return .live
+        }
+        let code = errno
+        if code == ENOENT {
+            return .missing
+        }
+        if code == ECONNREFUSED {
+            return .stale
+        }
+        return .live
     }
 
     private func validateSocket() throws {
@@ -620,8 +703,10 @@ final class LocalHostService: @unchecked Sendable {
             ))
         }
 
-        let socketPath = skyHomeURL.appendingPathComponent("run/skyd.sock", isDirectory: false).path
-        if pathExistsLstat(socketPath) {
+        switch probeSocket(in: skyHomeURL) {
+        case .missing, .stale:
+            break
+        case .live, .unsafe:
             return .failure(.service(
                 code: "recovery_unavailable",
                 message: "호스트 소켓이 남아 있어 자동으로 정리할 수 없습니다."
@@ -782,8 +867,16 @@ final class LocalHostService: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(35)
         while true {
             let alive = job.pid.map { Darwin.kill(pid_t($0), 0) == 0 } ?? false
-            if !alive && !pathExistsLstat(socketPath) {
-                return
+            if !alive {
+                switch probeSocket(in: skyHomeURL) {
+                case .missing:
+                    return
+                case .stale:
+                    _ = unlink(socketPath)
+                    return
+                case .live, .unsafe:
+                    break
+                }
             }
             if Date() >= deadline {
                 throw HostServiceError.service(

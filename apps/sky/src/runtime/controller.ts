@@ -52,6 +52,8 @@ export function createRuntimeController(options: RuntimeControllerOptions): Runt
   let state: 'accepting' | 'draining' | 'finished' = 'accepting';
   let activeCount = 0;
   let shutdownRequest: ShutdownRequest | undefined;
+  let drainDeadlineAt: number | undefined;
+  const deadlineWaiters = new Set<(deadlineAt: number) => void>();
   let resolveShutdown!: (request: ShutdownRequest) => void;
   const shutdownRequested = new Promise<ShutdownRequest>((resolve) => {
     resolveShutdown = resolve;
@@ -59,9 +61,18 @@ export function createRuntimeController(options: RuntimeControllerOptions): Runt
   const idleWaiters = new Set<() => void>();
 
   const beginShutdown = (request: ShutdownRequest) => {
-    if (state !== 'accepting') return;
+    const requestedDeadline = Date.now() + request.timeoutMs;
+    if (state === 'finished') return;
+    if (state === 'draining') {
+      if (drainDeadlineAt !== undefined && requestedDeadline < drainDeadlineAt) {
+        drainDeadlineAt = requestedDeadline;
+        for (const update of deadlineWaiters) update(requestedDeadline);
+      }
+      return;
+    }
     state = 'draining';
     shutdownRequest = request;
+    drainDeadlineAt = requestedDeadline;
     drainingController.abort(request.reason);
     resolveShutdown(request);
   };
@@ -125,13 +136,25 @@ export function createRuntimeController(options: RuntimeControllerOptions): Runt
       if (activeCount === 0) return { timedOut: false };
 
       let timeout: NodeJS.Timeout | undefined;
+      let onIdle!: () => void;
       const idle = new Promise<'idle'>((resolve) => {
-        idleWaiters.add(() => resolve('idle'));
+        onIdle = () => resolve('idle');
+        idleWaiters.add(onIdle);
       });
+      let onDeadlineUpdate!: (deadlineAt: number) => void;
       const expired = new Promise<'timeout'>((resolve) => {
-        timeout = setTimeout(() => resolve('timeout'), request.timeoutMs);
+        const schedule = (deadlineAt: number) => {
+          if (timeout) clearTimeout(timeout);
+          const remainingMs = Math.max(0, deadlineAt - Date.now());
+          timeout = setTimeout(() => resolve('timeout'), remainingMs);
+        };
+        onDeadlineUpdate = schedule;
+        deadlineWaiters.add(onDeadlineUpdate);
+        schedule(drainDeadlineAt ?? Date.now() + request.timeoutMs);
       });
       const result = await Promise.race([idle, expired]);
+      idleWaiters.delete(onIdle);
+      deadlineWaiters.delete(onDeadlineUpdate);
       if (timeout) clearTimeout(timeout);
       if (result === 'timeout') {
         return { timedOut: true };
@@ -143,6 +166,7 @@ export function createRuntimeController(options: RuntimeControllerOptions): Runt
       state = 'finished';
       for (const resolve of idleWaiters) resolve();
       idleWaiters.clear();
+      deadlineWaiters.clear();
     },
   };
 

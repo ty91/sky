@@ -5,6 +5,7 @@ import type { AgentBackend } from '../agents/backend/types.js';
 import type { SecretName, SettingsPatch } from '../configuration.js';
 import type { DiagnosticsReport } from '../diagnostics.js';
 import type { ModelCatalogResponse } from '../model-catalog.js';
+import { closeHttpServer, trackHttpSockets } from '../http-close.js';
 import { ensurePrivateSocket } from '../sky-home.js';
 import {
   ControlError,
@@ -48,12 +49,6 @@ export class ControlRequestError extends Error {
 export type ControlServer = {
   close(): Promise<void>;
 };
-
-function closeHttpServer(server: http.Server): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-}
 
 function probeSocket(socketFile: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -376,6 +371,7 @@ export async function startControlServer(
       else response.destroy();
     });
   });
+  const socketTracker = trackHttpSockets(server);
 
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {
@@ -397,7 +393,7 @@ export async function startControlServer(
     const listeningStats = lstatSync(socketFile);
     listeningIdentity = `${listeningStats.dev}:${listeningStats.ino}`;
   } catch (error) {
-    await closeHttpServer(server);
+    await closeHttpServer(server, socketTracker.sockets);
     rmSync(socketFile, { force: true });
     throw error;
   }
@@ -407,9 +403,7 @@ export async function startControlServer(
     async close() {
       if (closed) return;
       closed = true;
-      const closing = closeHttpServer(server);
-      server.closeAllConnections();
-      await closing;
+      await closeHttpServer(server, socketTracker.sockets);
       try {
         const stats = lstatSync(socketFile);
         if (stats.isSocket() && `${stats.dev}:${stats.ino}` === listeningIdentity) rmSync(socketFile);

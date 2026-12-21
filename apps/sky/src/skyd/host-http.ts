@@ -3,6 +3,7 @@ import os from 'node:os';
 import type { HostEventBus } from '../conversation/events.js';
 import type { ConversationService } from '../conversation/service.js';
 import { MainConversationProtectedError, UnknownConversationError } from '../conversation/store.js';
+import { closeHttpServer, trackHttpSockets, type HttpSocketTracker } from '../http-close.js';
 import { ControlError, type DaemonControl } from './control.js';
 import type { HostAuthStore } from './host-auth.js';
 import {
@@ -60,12 +61,6 @@ export type HostHttpServer = {
   disconnectDevice(deviceId: string): void;
   close(): Promise<void>;
 };
-
-function closeHttpServer(server: http.Server): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-}
 
 function listenServer(server: http.Server, port: number, host: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -412,7 +407,7 @@ export async function startHostHttpServer(
     writeError(response, 404, 'not_found');
   };
 
-  const createServer = (): http.Server => {
+  const createServer = (): { server: http.Server; tracker: HttpSocketTracker } => {
     const server = http.createServer((request, response) => {
       void handleRequest(request, response).catch((error) => {
         if (response.headersSent) {
@@ -439,20 +434,22 @@ export async function startHostHttpServer(
         writeError(response, 500, 'internal_error');
       });
     });
+    const tracker = trackHttpSockets(server);
     server.on('upgrade', (request, socket, head) => {
+      tracker.track(socket);
       hostWs.handleUpgrade(request, socket, head);
     });
-    return server;
+    return { server, tracker };
   };
 
-  const servers: http.Server[] = [];
+  const servers: Array<{ server: http.Server; tracker: HttpSocketTracker }> = [];
   const boundHosts: string[] = [];
 
   const primaryHost = bindAddresses[0] ?? '127.0.0.1';
-  const primaryServer = createServer();
+  const primaryEntry = createServer();
   try {
-    actualPort = await listenServer(primaryServer, requestedPort, primaryHost);
-    servers.push(primaryServer);
+    actualPort = await listenServer(primaryEntry.server, requestedPort, primaryHost);
+    servers.push(primaryEntry);
     boundHosts.push(primaryHost);
   } catch (error) {
     await hostWs.close();
@@ -460,14 +457,14 @@ export async function startHostHttpServer(
   }
 
   for (const secondaryHost of bindAddresses.slice(1)) {
-    const secondaryServer = createServer();
+    const secondaryEntry = createServer();
     try {
-      await listenServer(secondaryServer, actualPort, secondaryHost);
-      servers.push(secondaryServer);
+      await listenServer(secondaryEntry.server, actualPort, secondaryHost);
+      servers.push(secondaryEntry);
       boundHosts.push(secondaryHost);
     } catch (error) {
       options.onBindWarning?.(secondaryHost, error);
-      secondaryServer.close();
+      secondaryEntry.server.close();
     }
   }
 
@@ -493,11 +490,7 @@ export async function startHostHttpServer(
       closed = true;
       await hostWs.close();
       await Promise.all(
-        servers.map((server) => {
-          const closing = closeHttpServer(server);
-          server.closeAllConnections();
-          return closing;
-        }),
+        servers.map(({ server, tracker }) => closeHttpServer(server, tracker.sockets)),
       );
     },
   };

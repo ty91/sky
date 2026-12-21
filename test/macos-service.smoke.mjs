@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -179,10 +180,35 @@ test('Sky.app satisfies SMAppService bundle contract and preserves host data acr
     assert.equal(Array.isArray(devices.body.devices), true);
     assert.equal(devices.body.devices.length, 1);
 
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${statusDocument.host.port}/v1/ws?token=${encodeURIComponent(localToken.body.token)}`,
+    );
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for websocket hello')), 5_000);
+      ws.addEventListener('message', (event) => {
+        const frame = JSON.parse(String(event.data));
+        if (frame.type === 'hello') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        reject(new Error('websocket connection failed'));
+      });
+    });
+
     const exit = once(child, 'exit');
     child.kill('SIGTERM');
-    const [code, signal] = await exit;
+    const [code, signal] = await Promise.race([
+      exit,
+      new Promise((_resolve, reject) =>
+        setTimeout(() => reject(new Error(`host hung during shutdown with active websocket\n${stderr}`)), 10_000),
+      ),
+    ]);
+    ws.close();
     assert.equal(code, 0, `host shutdown signal: ${signal}\n${stderr}`);
+    assert.equal(existsSync(socketPath), false, 'control socket should be removed on clean shutdown');
     child = undefined;
 
     assert.equal(await readFile(path.join(skyHome, 'settings.json'), 'utf8'), settings);

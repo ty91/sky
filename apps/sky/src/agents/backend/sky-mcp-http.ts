@@ -7,6 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { closeHttpServer, trackHttpSockets } from '../../http-close.js';
 import { PRODUCT_VERSION } from '../../product-version.js';
 import type { AgentToolResult, AgentToolSpec } from './types.js';
 
@@ -235,6 +236,8 @@ export async function startSkyMcpHttpServer(): Promise<SkyMcpHttpServer> {
     }
   });
 
+  const socketTracker = trackHttpSockets(server);
+
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -263,17 +266,10 @@ export async function startSkyMcpHttpServer(): Promise<SkyMcpHttpServer> {
       };
     },
     close() {
-      closePromise ??= new Promise<void>((resolve, reject) => {
+      closePromise ??= (() => {
         sessions.clear();
-        server.closeAllConnections?.();
-        server.close((error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve();
-        });
-      });
+        return closeHttpServer(server, socketTracker.sockets);
+      })();
       return closePromise;
     },
   };
