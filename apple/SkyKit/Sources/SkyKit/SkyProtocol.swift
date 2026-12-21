@@ -196,12 +196,86 @@ public enum AgentBackend: String, Codable, Sendable, Equatable, Hashable, CaseIt
     case pi
     case claudeAgentSDK = "claude-agent-sdk"
     case agyAcp = "agy-acp"
+
+    public var defaultModelIds: [String] {
+        switch self {
+        case .claudeAgentSDK:
+            return [
+                "anthropic/claude-opus-4-6",
+                "anthropic/claude-sonnet-4-6",
+                "anthropic/claude-haiku-4-5",
+            ]
+        case .agyAcp:
+            return [
+                "antigravity/gemini-4-neon",
+            ]
+        case .pi:
+            return [
+                "anthropic/claude-opus-4-6",
+                "anthropic/claude-sonnet-4-6",
+                "openai/gpt-5",
+            ]
+        }
+    }
+
+    public func isModelCompatible(_ modelId: String) -> Bool {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        switch self {
+        case .agyAcp:
+            return trimmed.hasPrefix("antigravity/")
+        case .claudeAgentSDK:
+            return trimmed.hasPrefix("anthropic/")
+        case .pi:
+            return !trimmed.hasPrefix("antigravity/")
+        }
+    }
 }
 
 public enum AgentEffort: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case medium
     case high
     case xhigh
+}
+
+public enum ModelCatalogSource: String, Codable, Sendable, Equatable, Hashable {
+    case live
+    case fallback
+}
+
+public struct ModelCatalogEntry: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let name: String
+    public let supportedEfforts: [AgentEffort]?
+
+    public init(
+        id: String,
+        name: String,
+        supportedEfforts: [AgentEffort]? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.supportedEfforts = supportedEfforts
+    }
+}
+
+public struct ModelCatalogSnapshot: Codable, Sendable, Equatable, Hashable {
+    public let backend: AgentBackend
+    public let models: [ModelCatalogEntry]
+    public let source: ModelCatalogSource
+    public let fetchedAt: String
+
+    public init(
+        backend: AgentBackend,
+        models: [ModelCatalogEntry],
+        source: ModelCatalogSource,
+        fetchedAt: String
+    ) {
+        self.backend = backend
+        self.models = models
+        self.source = source
+        self.fetchedAt = fetchedAt
+    }
 }
 
 public enum HostGatewayState: String, Codable, Sendable, Equatable, Hashable {

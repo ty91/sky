@@ -35,6 +35,8 @@ public final class SkyAppStore: ObservableObject {
     @Published public private(set) var loadingOlder: Bool = false
 
     @Published public private(set) var configuration: ConfigurationSnapshot?
+    @Published public private(set) var modelCatalogs: [AgentBackend: ModelCatalogSnapshot] = [:]
+    @Published public private(set) var loadingModelBackends: Set<AgentBackend> = []
     @Published public private(set) var prompts: WorkspacePromptSnapshot?
     @Published public private(set) var diagnostics: DiagnosticsReport?
     @Published public private(set) var devices: [PairedDevice] = []
@@ -69,6 +71,7 @@ public final class SkyAppStore: ObservableObject {
     private var lastLogCursor: String?
     private var pendingThreadSubscriptions: [String: [PendingThreadSubscription]] = [:]
     private var subscribedThreadIds: Set<String> = []
+    private var loadingModelCounts: [AgentBackend: Int] = [:]
     private var searchRequestGeneration: UInt64 = 0
 
     public init(
@@ -216,6 +219,9 @@ public final class SkyAppStore: ObservableObject {
         isSearchingMessages = false
         lastSettledSideChat = nil
         configuration = nil
+        modelCatalogs = [:]
+        loadingModelBackends = []
+        loadingModelCounts = [:]
         prompts = nil
         diagnostics = nil
         devices = []
@@ -301,6 +307,9 @@ public final class SkyAppStore: ObservableObject {
         logsSubscribed = false
         subscribedThreadIds = []
         pendingThreadSubscriptions = [:]
+        modelCatalogs = [:]
+        loadingModelBackends = []
+        loadingModelCounts = [:]
         connectionState = .disconnected
     }
 
@@ -816,6 +825,44 @@ public final class SkyAppStore: ObservableObject {
         }
     }
 
+    public func refreshModels(backend: AgentBackend? = nil, refresh: Bool = false) async {
+        var payload: [String: JSONValue] = [:]
+        if let backend {
+            payload["backend"] = .string(backend.rawValue)
+        }
+        if refresh {
+            payload["refresh"] = .bool(true)
+        }
+        let trackedBackend = backend ?? daemonStatus?.agent.backend ?? configuration?.settings.agentBackend
+        if !refresh, let trackedBackend, loadingModelBackends.contains(trackedBackend) {
+            return
+        }
+        let activeGeneration = generation
+        if let trackedBackend {
+            loadingModelCounts[trackedBackend, default: 0] += 1
+            loadingModelBackends.insert(trackedBackend)
+        }
+        defer {
+            if let trackedBackend {
+                let nextCount = (loadingModelCounts[trackedBackend] ?? 1) - 1
+                if nextCount <= 0 {
+                    loadingModelCounts.removeValue(forKey: trackedBackend)
+                    loadingModelBackends.remove(trackedBackend)
+                } else {
+                    loadingModelCounts[trackedBackend] = nextCount
+                }
+            }
+        }
+        if let snapshot: ModelCatalogSnapshot = await executeCommand("get_models", payload: payload),
+           activeGeneration == generation {
+            modelCatalogs[snapshot.backend] = snapshot
+        }
+    }
+
+    public func models(for backend: AgentBackend) -> [ModelCatalogEntry] {
+        modelCatalogs[backend]?.models ?? []
+    }
+
     public func patchConfiguration(expectedRevision: Int, patch: SettingsPatch) async {
         guard let patchJSON = try? JSONValue.fromEncodable(patch) else {
             lastError = SkyClientError.encodingFailed.localizedDescription
@@ -1000,6 +1047,16 @@ public final class SkyAppStore: ObservableObject {
 
         case .shellSnapshot(_, let snapshotConversations, let status, let jobs, let snapshotMainConversation, let snapshotSideChats, let snapshotActiveTasks):
             daemonStatus = status
+            if let activeBackend = status.agent.backend,
+               modelCatalogs[activeBackend] == nil,
+               !loadingModelBackends.contains(activeBackend),
+               wsSession != nil {
+                let activeGeneration = generation
+                Task { [weak self] in
+                    guard let self, self.generation == activeGeneration else { return }
+                    await self.refreshModels(backend: activeBackend)
+                }
+            }
             scheduledJobs = jobs
             var mergedById: [String: ConversationSummary] = [:]
             for item in snapshotConversations {

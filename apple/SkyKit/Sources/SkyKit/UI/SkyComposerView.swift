@@ -42,6 +42,7 @@ public struct SkyComposerView: View {
     private let activeModel: String?
     private let defaultModel: String?
     private let availableModels: [String]
+    private let modelCatalog: [ModelCatalogEntry]
     private var isFocused: FocusState<Bool>.Binding
     private let onSelectModel: ((String?) -> Void)?
     private let onSend: (MessageDispatchMode) -> Void
@@ -71,12 +72,8 @@ public struct SkyComposerView: View {
         placeholder: String = "메시지를 입력하세요",
         activeModel: String? = nil,
         defaultModel: String? = nil,
-        availableModels: [String] = [
-            "anthropic/claude-opus-5-5",
-            "anthropic/claude-sonnet-4-5",
-            "openai/gpt-5",
-            "antigravity/gemini-4-neon",
-        ],
+        availableModels: [String] = AgentBackend.pi.defaultModelIds,
+        modelCatalog: [ModelCatalogEntry] = [],
         isFocused: FocusState<Bool>.Binding,
         onSelectModel: ((String?) -> Void)? = nil,
         onSend: @escaping (MessageDispatchMode) -> Void,
@@ -96,6 +93,7 @@ public struct SkyComposerView: View {
         self.activeModel = activeModel
         self.defaultModel = defaultModel
         self.availableModels = availableModels
+        self.modelCatalog = modelCatalog
         self.isFocused = isFocused
         self.onSelectModel = onSelectModel
         self.onSend = onSend
@@ -126,7 +124,7 @@ public struct SkyComposerView: View {
     }
 
     private var modelChoices: [String] {
-        var result = availableModels
+        var result = modelCatalog.isEmpty ? availableModels : modelCatalog.map(\.id)
         if let defaultModel, !defaultModel.isEmpty, !result.contains(defaultModel) {
             result.insert(defaultModel, at: 0)
         }
@@ -136,19 +134,29 @@ public struct SkyComposerView: View {
         return result
     }
 
+    private func displayName(for modelId: String) -> String {
+        if let entry = modelCatalog.first(where: { $0.id == modelId }) {
+            let trimmed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return SkyUIFormatters.shortModelName(modelId)
+    }
+
     private var effectiveModelLabel: String {
         if let activeModel, !activeModel.isEmpty {
-            return SkyUIFormatters.shortModelName(activeModel)
+            return displayName(for: activeModel)
         }
         if let defaultModel, !defaultModel.isEmpty {
-            return SkyUIFormatters.shortModelName(defaultModel)
+            return displayName(for: defaultModel)
         }
         return "기본 모델"
     }
 
     private var defaultModelMenuLabel: String {
         if let defaultModel, !defaultModel.isEmpty {
-            return "기본 모델 (\(SkyUIFormatters.shortModelName(defaultModel)))"
+            return "기본 모델 (\(displayName(for: defaultModel)))"
         }
         return "기본 모델"
     }
@@ -471,13 +479,14 @@ public struct SkyComposerView: View {
             Divider()
 
             ForEach(modelChoices, id: \.self) { candidate in
+                let label = displayName(for: candidate)
                 Button {
                     onSelectModel?(candidate)
                 } label: {
                     if activeModel == candidate {
-                        Label(candidate, systemImage: "checkmark")
+                        Label(label, systemImage: "checkmark")
                     } else {
-                        Text(candidate)
+                        Text(label)
                     }
                 }
             }

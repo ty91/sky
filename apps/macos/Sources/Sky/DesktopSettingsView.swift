@@ -329,12 +329,35 @@ private struct AgentSettingsSectionView: View {
 
     @State private var backend: AgentBackend = .pi
     @State private var modelName = ""
+    @State private var modelSelection = "__custom__"
     @State private var effortChoice = "none"
     @State private var workspace = ""
     @State private var oauthTokenDraft = ""
     @State private var isSaving = false
 
     private static let claudeSecretName = "claudeAgentSdk.oauthToken"
+    private static let customModelTag = "__custom__"
+
+    private var catalogModels: [ModelCatalogEntry] {
+        store.models(for: backend)
+    }
+
+    private var selectedCatalogEntry: ModelCatalogEntry? {
+        catalogModels.first(where: { $0.id == modelName })
+    }
+
+    private var availableEfforts: [AgentEffort] {
+        selectedCatalogEntry?.supportedEfforts ?? AgentEffort.allCases
+    }
+
+    private var showsCustomModelField: Bool {
+        modelSelection == Self.customModelTag || catalogModels.isEmpty
+    }
+
+    private func displayName(for entry: ModelCatalogEntry) -> String {
+        let trimmed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? SkyFormatters.shortModelName(entry.id) : trimmed
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -359,19 +382,53 @@ private struct AgentSettingsSectionView: View {
 
                     SkyCardDivider(leadingInset: 18)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("모델")
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(SkyPalette.primaryInk)
-                            .frame(width: 96, alignment: .leading)
-                        TextField("provider/model", text: $modelName)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13.5, design: .monospaced))
-                            .multilineTextAlignment(.trailing)
-                            .autocorrectionDisabled()
+                        Spacer()
+                        Picker("", selection: $modelSelection) {
+                            ForEach(catalogModels) { entry in
+                                Text(displayName(for: entry)).tag(entry.id)
+                            }
+                            Text("직접 입력...").tag(Self.customModelTag)
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+
+                        Button {
+                            let targetBackend = backend
+                            Task {
+                                await store.refreshModels(backend: targetBackend, refresh: true)
+                                guard backend == targetBackend else { return }
+                                syncModelSelectionWithCatalog(allowAutoSwitch: true)
+                            }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(SkyPillButtonStyle())
+                        .disabled(store.loadingModelBackends.contains(backend))
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 13)
+                    .padding(.vertical, 12)
+
+                    if showsCustomModelField {
+                        SkyCardDivider(leadingInset: 18)
+
+                        HStack {
+                            Text("모델 ID")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(SkyPalette.primaryInk)
+                                .frame(width: 96, alignment: .leading)
+                            TextField("provider/model", text: $modelName)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13.5, design: .monospaced))
+                                .multilineTextAlignment(.trailing)
+                                .autocorrectionDisabled()
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 13)
+                    }
 
                     SkyCardDivider(leadingInset: 18)
 
@@ -382,7 +439,7 @@ private struct AgentSettingsSectionView: View {
                         Spacer()
                         Picker("", selection: $effortChoice) {
                             Text("기본값").tag("none")
-                            ForEach(AgentEffort.allCases, id: \.rawValue) { level in
+                            ForEach(availableEfforts, id: \.rawValue) { level in
                                 Text(level.rawValue).tag(level.rawValue)
                             }
                         }
@@ -508,9 +565,35 @@ private struct AgentSettingsSectionView: View {
         .task {
             await store.refreshConfiguration()
             syncDrafts()
+            await store.refreshModels(backend: backend)
+            syncModelSelectionWithCatalog(allowAutoSwitch: false)
         }
         .onChange(of: store.configuration) { _ in
             syncDrafts()
+        }
+        .onChange(of: backend) { newBackend in
+            if store.modelCatalogs[newBackend] == nil {
+                syncModelSelectionWithCatalog(allowAutoSwitch: false)
+                Task {
+                    await store.refreshModels(backend: newBackend)
+                    guard backend == newBackend else { return }
+                    syncModelSelectionWithCatalog(allowAutoSwitch: true)
+                }
+            } else {
+                syncModelSelectionWithCatalog(allowAutoSwitch: true)
+            }
+        }
+        .onChange(of: store.modelCatalogs[backend]) { _ in
+            syncModelSelectionWithCatalog(allowAutoSwitch: true)
+        }
+        .onChange(of: modelSelection) { newSelection in
+            if newSelection != Self.customModelTag {
+                modelName = newSelection
+            }
+            reconcileEffortChoice()
+        }
+        .onChange(of: modelName) { _ in
+            reconcileEffortChoice()
         }
     }
 
@@ -520,6 +603,30 @@ private struct AgentSettingsSectionView: View {
         modelName = config.settings.model ?? ""
         effortChoice = config.settings.effort?.rawValue ?? "none"
         workspace = config.settings.workspace
+        syncModelSelectionWithCatalog(allowAutoSwitch: false)
+    }
+
+    private func syncModelSelectionWithCatalog(allowAutoSwitch: Bool) {
+        let models = store.models(for: backend)
+        if models.contains(where: { $0.id == modelName }) {
+            modelSelection = modelName
+        } else if allowAutoSwitch,
+                  (modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !backend.isModelCompatible(modelName)),
+                  let first = models.first {
+            modelName = first.id
+            modelSelection = first.id
+        } else {
+            modelSelection = Self.customModelTag
+        }
+        reconcileEffortChoice()
+    }
+
+    private func reconcileEffortChoice() {
+        guard effortChoice != "none" else { return }
+        if let selected = AgentEffort(rawValue: effortChoice), availableEfforts.contains(selected) {
+            return
+        }
+        effortChoice = "none"
     }
 
     private func saveSettings() async {

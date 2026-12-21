@@ -48,12 +48,7 @@ public struct ConversationDetailView: View {
     public init(
         store: SkyAppStore,
         conversationId: String,
-        availableModels: [String] = [
-            "anthropic/claude-opus-5-5",
-            "anthropic/claude-sonnet-4-5",
-            "openai/gpt-5",
-            "antigravity/gemini-4-neon",
-        ],
+        availableModels: [String] = [],
         onOpenAttachment: ((ConversationAttachment, Data) -> Void)? = nil
     ) {
         self.store = store
@@ -104,6 +99,25 @@ public struct ConversationDetailView: View {
             return configured
         }
         return nil
+    }
+
+    private var activeBackend: AgentBackend? {
+        store.daemonStatus?.agent.backend ?? store.configuration?.settings.agentBackend
+    }
+
+    private var liveModelCatalog: [ModelCatalogEntry] {
+        guard let activeBackend else { return [] }
+        return store.models(for: activeBackend)
+    }
+
+    private var resolvedAvailableModels: [String] {
+        if !liveModelCatalog.isEmpty {
+            return liveModelCatalog.map(\.id)
+        }
+        if !availableModels.isEmpty {
+            return availableModels
+        }
+        return (activeBackend ?? .pi).defaultModelIds
     }
 
     public var body: some View {
@@ -283,7 +297,8 @@ public struct ConversationDetailView: View {
             isDisabled: !store.isConnected,
             activeModel: conversation?.model,
             defaultModel: defaultModel,
-            availableModels: availableModels,
+            availableModels: resolvedAvailableModels,
+            modelCatalog: liveModelCatalog,
             isFocused: $isComposerFocused,
             onSelectModel: { model in
                 Task {

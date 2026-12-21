@@ -92,12 +92,35 @@ private struct AgentSettingsTabView: View {
 
     @State private var backend: AgentBackend = .pi
     @State private var model: String = ""
+    @State private var modelSelection: String = "__custom__"
     @State private var effortChoice: String = "none"
     @State private var workspace: String = ""
     @State private var oauthTokenDraft: String = ""
     @State private var isSaving = false
 
     private static let claudeSecretName = "claudeAgentSdk.oauthToken"
+    private static let customModelTag = "__custom__"
+
+    private var catalogModels: [ModelCatalogEntry] {
+        store.models(for: backend)
+    }
+
+    private var selectedCatalogEntry: ModelCatalogEntry? {
+        catalogModels.first(where: { $0.id == model })
+    }
+
+    private var availableEfforts: [AgentEffort] {
+        selectedCatalogEntry?.supportedEfforts ?? AgentEffort.allCases
+    }
+
+    private var showsCustomModelField: Bool {
+        modelSelection == Self.customModelTag || catalogModels.isEmpty
+    }
+
+    private func displayName(for entry: ModelCatalogEntry) -> String {
+        let trimmed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? SkyUIFormatters.shortModelName(entry.id) : trimmed
+    }
 
     var body: some View {
         Form {
@@ -108,15 +131,39 @@ private struct AgentSettingsTabView: View {
                     Text("Antigravity ACP").tag(AgentBackend.agyAcp)
                 }
 
-                TextField("모델", text: $model)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
+                HStack(spacing: 8) {
+                    Picker("모델", selection: $modelSelection) {
+                        ForEach(catalogModels) { entry in
+                            Text(displayName(for: entry)).tag(entry.id)
+                        }
+                        Text("직접 입력...").tag(Self.customModelTag)
+                    }
+
+                    Button {
+                        let targetBackend = backend
+                        Task {
+                            await store.refreshModels(backend: targetBackend, refresh: true)
+                            guard backend == targetBackend else { return }
+                            syncModelSelectionWithCatalog(allowAutoSwitch: true)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(store.loadingModelBackends.contains(backend))
+                }
+
+                if showsCustomModelField {
+                    TextField("provider/model", text: $model)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                }
 
                 Picker("Effort", selection: $effortChoice) {
                     Text("기본값").tag("none")
-                    ForEach(AgentEffort.allCases, id: \.rawValue) { level in
+                    ForEach(availableEfforts, id: \.rawValue) { level in
                         Text(level.rawValue).tag(level.rawValue)
                     }
                 }
@@ -189,9 +236,35 @@ private struct AgentSettingsTabView: View {
         .task {
             await store.refreshConfiguration()
             syncDrafts()
+            await store.refreshModels(backend: backend)
+            syncModelSelectionWithCatalog(allowAutoSwitch: false)
         }
         .onChange(of: store.configuration) { _ in
             syncDrafts()
+        }
+        .onChange(of: backend) { newBackend in
+            if store.modelCatalogs[newBackend] == nil {
+                syncModelSelectionWithCatalog(allowAutoSwitch: false)
+                Task {
+                    await store.refreshModels(backend: newBackend)
+                    guard backend == newBackend else { return }
+                    syncModelSelectionWithCatalog(allowAutoSwitch: true)
+                }
+            } else {
+                syncModelSelectionWithCatalog(allowAutoSwitch: true)
+            }
+        }
+        .onChange(of: store.modelCatalogs[backend]) { _ in
+            syncModelSelectionWithCatalog(allowAutoSwitch: true)
+        }
+        .onChange(of: modelSelection) { newSelection in
+            if newSelection != Self.customModelTag {
+                model = newSelection
+            }
+            reconcileEffortChoice()
+        }
+        .onChange(of: model) { _ in
+            reconcileEffortChoice()
         }
     }
 
@@ -201,6 +274,30 @@ private struct AgentSettingsTabView: View {
         model = config.settings.model ?? ""
         effortChoice = config.settings.effort?.rawValue ?? "none"
         workspace = config.settings.workspace
+        syncModelSelectionWithCatalog(allowAutoSwitch: false)
+    }
+
+    private func syncModelSelectionWithCatalog(allowAutoSwitch: Bool) {
+        let models = store.models(for: backend)
+        if models.contains(where: { $0.id == model }) {
+            modelSelection = model
+        } else if allowAutoSwitch,
+                  (model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !backend.isModelCompatible(model)),
+                  let first = models.first {
+            model = first.id
+            modelSelection = first.id
+        } else {
+            modelSelection = Self.customModelTag
+        }
+        reconcileEffortChoice()
+    }
+
+    private func reconcileEffortChoice() {
+        guard effortChoice != "none" else { return }
+        if let selected = AgentEffort(rawValue: effortChoice), availableEfforts.contains(selected) {
+            return
+        }
+        effortChoice = "none"
     }
 
     private func saveSettings() async {

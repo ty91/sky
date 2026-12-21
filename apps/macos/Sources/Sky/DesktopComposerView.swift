@@ -39,12 +39,18 @@ struct DesktopComposerView: View {
     @State private var isShowingHostPopover = false
     @State private var isDropTargeted = false
 
-    private let presetModels = [
-        "anthropic/claude-opus-5-5",
-        "anthropic/claude-sonnet-4-5",
-        "openai/gpt-5",
-        "antigravity/gemini-4-neon",
-    ]
+    private var activeBackend: AgentBackend? {
+        store.daemonStatus?.agent.backend ?? store.configuration?.settings.agentBackend
+    }
+
+    private var catalogEntries: [ModelCatalogEntry] {
+        guard let activeBackend else { return [] }
+        return store.models(for: activeBackend)
+    }
+
+    private var fallbackModels: [String] {
+        (activeBackend ?? .pi).defaultModelIds
+    }
 
     private var canSend: Bool {
         !isDisabled && (
@@ -83,7 +89,7 @@ struct DesktopComposerView: View {
     }
 
     private var modelChoices: [String] {
-        var result = presetModels
+        var result = catalogEntries.isEmpty ? fallbackModels : catalogEntries.map(\.id)
         if let configured = store.daemonStatus?.agent.model, !configured.isEmpty, !result.contains(configured) {
             result.insert(configured, at: 0)
         }
@@ -93,12 +99,22 @@ struct DesktopComposerView: View {
         return result
     }
 
+    private func displayName(for modelId: String) -> String {
+        if let entry = catalogEntries.first(where: { $0.id == modelId }) {
+            let trimmed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return SkyFormatters.shortModelName(modelId)
+    }
+
     private var effectiveModelLabel: String {
         if let activeModel, !activeModel.isEmpty {
-            return SkyFormatters.shortModelName(activeModel)
+            return displayName(for: activeModel)
         }
         if let configured = store.daemonStatus?.agent.model, !configured.isEmpty {
-            return SkyFormatters.shortModelName(configured)
+            return displayName(for: configured)
         }
         return "기본 모델"
     }
@@ -324,13 +340,14 @@ struct DesktopComposerView: View {
             Divider()
 
             ForEach(modelChoices, id: \.self) { candidate in
+                let label = displayName(for: candidate)
                 Button {
                     onSelectModel(candidate)
                 } label: {
                     if activeModel == candidate {
-                        Label(candidate, systemImage: "checkmark")
+                        Label(label, systemImage: "checkmark")
                     } else {
-                        Text(candidate)
+                        Text(label)
                     }
                 }
             }

@@ -2017,6 +2017,190 @@ final class SkyKitTests: XCTestCase {
             )
         )
     }
+
+    func testDecodeModelCatalogSnapshotAndCompatibility() throws {
+        let liveJSON = """
+        {
+          "backend": "agy-acp",
+          "models": [
+            {
+              "id": "antigravity/gemini-4-neon",
+              "name": "Gemini Neon",
+              "supportedEfforts": ["medium", "high", "xhigh"]
+            },
+            {
+              "id": "antigravity/gemini-4-flash",
+              "name": "Gemini Flash",
+              "supportedEfforts": []
+            },
+            {
+              "id": "antigravity/gemini-4-default",
+              "name": "Gemini Default"
+            }
+          ],
+          "source": "live",
+          "fetchedAt": "2026-12-21T09:50:00.000Z"
+        }
+        """
+        let snapshot = try decoder.decode(ModelCatalogSnapshot.self, from: Data(liveJSON.utf8))
+        XCTAssertEqual(snapshot.backend, .agyAcp)
+        XCTAssertEqual(snapshot.source, .live)
+        XCTAssertEqual(snapshot.fetchedAt, "2026-12-21T09:50:00.000Z")
+        XCTAssertEqual(snapshot.models.count, 3)
+        XCTAssertEqual(snapshot.models[0].id, "antigravity/gemini-4-neon")
+        XCTAssertEqual(snapshot.models[0].name, "Gemini Neon")
+        XCTAssertEqual(snapshot.models[0].supportedEfforts, [.medium, .high, .xhigh])
+        XCTAssertEqual(snapshot.models[1].supportedEfforts, [])
+        XCTAssertNil(snapshot.models[2].supportedEfforts)
+
+        let roundTripped = try decoder.decode(ModelCatalogSnapshot.self, from: encoder.encode(snapshot))
+        XCTAssertEqual(roundTripped, snapshot)
+
+        let fallbackJSON = """
+        {
+          "backend": "claude-agent-sdk",
+          "models": [
+            {
+              "id": "anthropic/claude-sonnet-4-6",
+              "name": "Claude Sonnet 4.6",
+              "supportedEfforts": ["medium", "high"]
+            }
+          ],
+          "source": "fallback",
+          "fetchedAt": "2026-12-21T09:51:00.000Z"
+        }
+        """
+        let fallback = try decoder.decode(ModelCatalogSnapshot.self, from: Data(fallbackJSON.utf8))
+        XCTAssertEqual(fallback.backend, .claudeAgentSDK)
+        XCTAssertEqual(fallback.source, .fallback)
+        XCTAssertEqual(fallback.models.first?.supportedEfforts, [.medium, .high])
+
+        XCTAssertTrue(AgentBackend.agyAcp.isModelCompatible("antigravity/gemini-4-neon"))
+        XCTAssertFalse(AgentBackend.agyAcp.isModelCompatible("anthropic/claude-sonnet-4-6"))
+        XCTAssertTrue(AgentBackend.claudeAgentSDK.isModelCompatible("anthropic/claude-sonnet-4-6"))
+        XCTAssertFalse(AgentBackend.claudeAgentSDK.isModelCompatible("antigravity/gemini-4-neon"))
+        XCTAssertTrue(AgentBackend.pi.isModelCompatible("openai/gpt-5"))
+        XCTAssertFalse(AgentBackend.pi.isModelCompatible("antigravity/gemini-4-neon"))
+        XCTAssertFalse(AgentBackend.pi.isModelCompatible("   "))
+    }
+
+    @MainActor
+    func testAppStoreRefreshModelsCachesAndClearsOnDisconnect() async throws {
+        let recorder = MockCommandRecorder()
+        let session = MockWebSocketSession { command, payload in
+            await recorder.record(command: command, payload: payload)
+            guard command == "get_models" else {
+                return .object([:])
+            }
+            let backendValue: String
+            if case .string(let raw) = payload["backend"] {
+                backendValue = raw
+            } else {
+                backendValue = "pi"
+            }
+            switch backendValue {
+            case "agy-acp":
+                return .object([
+                    "backend": .string("agy-acp"),
+                    "models": .array([
+                        .object([
+                            "id": .string("antigravity/gemini-4-neon"),
+                            "name": .string("Gemini Neon"),
+                            "supportedEfforts": .array([.string("medium"), .string("high"), .string("xhigh")]),
+                        ]),
+                    ]),
+                    "source": .string("live"),
+                    "fetchedAt": .string("2026-12-21T09:50:00.000Z"),
+                ])
+            case "claude-agent-sdk":
+                return .object([
+                    "backend": .string("claude-agent-sdk"),
+                    "models": .array([
+                        .object([
+                            "id": .string("anthropic/claude-opus-4-6"),
+                            "name": .string("Claude Opus 4.6"),
+                            "supportedEfforts": .array([.string("medium"), .string("high")]),
+                        ]),
+                    ]),
+                    "source": .string("fallback"),
+                    "fetchedAt": .string("2026-12-21T09:51:00.000Z"),
+                ])
+            default:
+                return .object([
+                    "backend": .string("pi"),
+                    "models": .array([
+                        .object([
+                            "id": .string("openai/gpt-5"),
+                            "name": .string("GPT-5"),
+                        ]),
+                    ]),
+                    "source": .string("live"),
+                    "fetchedAt": .string("2026-12-21T09:52:00.000Z"),
+                ])
+            }
+        }
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 1
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+
+        await store.refreshModels(backend: .agyAcp)
+        XCTAssertEqual(store.modelCatalogs[.agyAcp]?.source, .live)
+        XCTAssertEqual(store.models(for: .agyAcp).map(\.id), ["antigravity/gemini-4-neon"])
+        XCTAssertEqual(store.models(for: .agyAcp).first?.supportedEfforts, [.medium, .high, .xhigh])
+        XCTAssertTrue(store.loadingModelBackends.isEmpty)
+
+        await store.refreshModels(backend: .claudeAgentSDK, refresh: true)
+        XCTAssertEqual(store.modelCatalogs[.claudeAgentSDK]?.source, .fallback)
+        XCTAssertEqual(store.models(for: .claudeAgentSDK).map(\.id), ["anthropic/claude-opus-4-6"])
+        XCTAssertEqual(store.models(for: .agyAcp).map(\.id), ["antigravity/gemini-4-neon"])
+
+        let status = DaemonStatus(
+            instanceId: "inst-1",
+            supervision: DaemonSupervision(mode: .foreground),
+            process: DaemonProcess(pid: 1, state: .running, startedAt: "2026-12-21T00:00:00Z", uptimeMs: 100),
+            runtime: DaemonRuntime(kind: .standalone, state: .ready),
+            productVersion: "0.7.0",
+            agent: DaemonAgent(backend: .pi, model: "openai/gpt-5"),
+            activeWorkCount: 0
+        )
+        await session.yield(.shellSnapshot(
+            latestSeq: 1,
+            conversations: [],
+            status: status,
+            scheduledJobs: []
+        ))
+        for _ in 0..<20 {
+            if store.modelCatalogs[.pi] != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(store.models(for: .pi).map(\.id), ["openai/gpt-5"])
+
+        let recorded = await recorder.all()
+        XCTAssertEqual(recorded.count, 3)
+        XCTAssertEqual(recorded[0].0, "get_models")
+        XCTAssertEqual(recorded[0].1, ["backend": .string("agy-acp")])
+        XCTAssertEqual(recorded[1].0, "get_models")
+        XCTAssertEqual(recorded[1].1, ["backend": .string("claude-agent-sdk"), "refresh": .bool(true)])
+        XCTAssertEqual(recorded[2].0, "get_models")
+        XCTAssertEqual(recorded[2].1, ["backend": .string("pi")])
+
+        store.disconnect()
+        XCTAssertTrue(store.modelCatalogs.isEmpty)
+        XCTAssertTrue(store.loadingModelBackends.isEmpty)
+    }
 }
 
 private actor MockCommandRecorder {
