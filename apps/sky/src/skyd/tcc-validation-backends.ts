@@ -6,14 +6,20 @@ import {
   SessionManager,
 } from '@earendil-works/pi-coding-agent';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createAgyAcpSessionFactory } from '../agents/backend/agy-acp.js';
 import { createPiSessionFactoryWithDeps } from '../agents/backend/pi.js';
 import { createClaudeAgentSdkSessionFactory } from '../agents/backend/claude.js';
-import type { AgentSessionFactory } from '../agents/backend/types.js';
+import type {
+  AgentSessionFactory,
+  CreateAgentSessionOptions,
+} from '../agents/backend/types.js';
 import type { Settings } from '../settings.js';
+import type { SkyHome } from '../sky-home.js';
 
 export function createObservedValidationBackend(
   settings: Settings,
   record: (event: unknown) => void,
+  skyHome?: SkyHome,
 ): AgentSessionFactory {
   switch (settings.agentBackend) {
     case 'pi':
@@ -55,6 +61,24 @@ export function createObservedValidationBackend(
           return result;
         },
       });
+    }
+    case 'agy-acp': {
+      const inner = createAgyAcpSessionFactory(skyHome ? { skyHome } : {});
+      return Object.assign(
+        async (options: CreateAgentSessionOptions) => {
+          const session = await inner(options);
+          session.subscribe((event) => {
+            if (event.type === 'tool_start' || event.type === 'tool_end') {
+              record(event);
+            }
+          });
+          return session;
+        },
+        {
+          backend: 'agy-acp' as const,
+          close: inner.close,
+        },
+      );
     }
     default: {
       const exhaustive: never = settings.agentBackend;

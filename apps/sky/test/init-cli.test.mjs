@@ -387,3 +387,25 @@ test('sky init completes pi agent setup without secrets', async () => {
     await rm(homeDir, { recursive: true, force: true });
   }
 });
+
+test('sky init completes agy-acp setup without secrets', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-init-agy-'));
+  const daemon = await startSkyd({ homeDir, configurationEnv: {} });
+  try {
+    const result = await runCli(
+      ['init', '--from-stdin', '--no-restart', '--json'],
+      homeDir,
+      JSON.stringify({ backend: 'agy-acp', model: 'antigravity/gemini-4-neon', effort: 'high' }),
+    );
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+    const configuration = await getConfiguration(daemon.paths.socketFile);
+    assert.equal(configuration.complete, true);
+    assert.equal(configuration.settings.agentBackend, 'agy-acp');
+    assert.equal(configuration.settings.model, 'antigravity/gemini-4-neon');
+    assert.equal(configuration.settings.effort, 'high');
+    assert.equal(configuration.secrets['claudeAgentSdk.oauthToken'].configured, false);
+  } finally {
+    await daemon.close();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});

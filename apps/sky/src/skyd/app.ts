@@ -255,6 +255,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
   const configuration = createConfiguration(paths, { env: options.configurationEnv });
   const connections = createConnections(configuration, {
     homeDir: options.homeDir ?? os.homedir(),
+    skyHome: paths,
     ...options.connections,
     claudeDiagnostics,
   });

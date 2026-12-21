@@ -10,6 +10,8 @@ import {
   startClaudeQueryAttempt,
   type ClaudeQueryDiagnostics,
 } from './agents/backend/claude-observability.js';
+import { inspectAgyAcpBackend } from './agents/backend/agy-acp.js';
+import type { SkyHome } from './sky-home.js';
 import {
   ModelRuntime as PiModelRuntime,
   readStoredCredential,
@@ -77,6 +79,8 @@ export type ConnectionsOptions = {
   }) => Promise<AccountInfo>;
   claudeQuery?: typeof claudeQuery;
   claudeDiagnostics?: ClaudeQueryDiagnostics;
+  agyInspect?: typeof inspectAgyAcpBackend;
+  skyHome?: SkyHome;
   homeDir: string;
   now?: () => Date;
   timeoutMs?: number;
@@ -337,6 +341,7 @@ export function createConnections(
         query: options.claudeQuery ?? claudeQuery,
         diagnostics: options.claudeDiagnostics,
       }));
+  const agyInspect = options.agyInspect ?? inspectAgyAcpBackend;
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? 8_000;
   const checks: Record<ConnectionTarget, ConnectionCheck | null> = {
@@ -452,6 +457,29 @@ export function createConnections(
         } catch (error) {
           return failureResult('agent', error, checkedAt);
         }
+      }
+      case 'agy-acp': {
+        const inspection = await agyInspect({
+          settings,
+          skyHome: options.skyHome,
+          homeDir: options.homeDir,
+          timeoutMs,
+        });
+        return checkResult(
+          'agent',
+          inspection.status,
+          checkedAt,
+          inspection.summary,
+          {
+            backend: {
+              name: 'agy-acp',
+              provider: inspection.provider,
+              model: inspection.model,
+              effort: inspection.effort,
+              credentialSource: inspection.credentialSource,
+            },
+          },
+        );
       }
       default: {
         const exhaustive: never = settings.agentBackend;

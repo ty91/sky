@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createAgyAcpSessionFactory } from '../dist/agents/backend/agy-acp.js';
 import {
   createClaudeAgentSdkSessionFactory,
   createDefaultClaudeAgentSdkSessionFactory,
 } from '../dist/agents/backend/claude.js';
 import { createPiSessionFactory, createPiSessionFactoryWithDeps } from '../dist/agents/backend/pi.js';
 import { loadSettings } from '../dist/settings.js';
+import { createSkyHome } from '../dist/sky-home.js';
 
 function deferred() {
   let resolve;
@@ -330,10 +333,148 @@ function createClaudeAdapterHarness() {
   return { factory: createClaudeAgentSdkSessionFactory(deps), state };
 }
 
+function createAgyAcpAdapterHarness() {
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), 'sky-agy-contract-'));
+  const skyHome = createSkyHome({ rootDir });
+  const state = {
+    activeTurn: undefined,
+    abortCount: 0,
+  };
+
+  const factory = createAgyAcpSessionFactory({
+    skyHome,
+    resolveExecutable: () => '/usr/local/bin/agy',
+    spawnAcpClient: () => {
+      const notificationListeners = new Set();
+      const closeListeners = new Set();
+      let closed = false;
+      let sessionId = '';
+      let activeDeferred;
+
+      const emitUpdate = (update) => {
+        for (const listener of notificationListeners) {
+          listener('session/update', { sessionId, update });
+        }
+      };
+
+      return {
+        get closed() {
+          return closed;
+        },
+        get stderrOutput() {
+          return '';
+        },
+        async request(method, params) {
+          if (closed) {
+            throw new Error('ACP client is closed');
+          }
+          if (method === 'initialize') {
+            return {
+              protocolVersion: 1,
+              agentCapabilities: {
+                _meta: { antigravity: { systemPrompt: { append: true } } },
+              },
+            };
+          }
+          if (method === 'authenticate') {
+            return { _meta: { antigravity: { tier: 'pro' } } };
+          }
+          if (method === 'session/new') {
+            sessionId = 'agy-acp-session-1';
+            return {
+              sessionId,
+              configOptions: [
+                {
+                  id: 'model',
+                  category: 'model',
+                  type: 'select',
+                  currentValue: 'gemini-4-neon',
+                  options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+                },
+              ],
+            };
+          }
+          if (method === 'session/resume') {
+            sessionId = params.sessionId;
+            return {
+              sessionId,
+              configOptions: [
+                {
+                  id: 'model',
+                  category: 'model',
+                  type: 'select',
+                  currentValue: 'gemini-4-neon',
+                  options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+                },
+              ],
+            };
+          }
+          if (method === 'session/prompt') {
+            const promptDeferred = deferred();
+            activeDeferred = promptDeferred;
+            const turn = {
+              text: params.prompt[0].text,
+              emit: (delta) =>
+                emitUpdate({
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: delta },
+                }),
+              finish: () => promptDeferred.resolve({ stopReason: 'end_turn' }),
+              fail: (error) => promptDeferred.reject(error),
+            };
+            state.activeTurn = turn;
+            try {
+              return await promptDeferred.promise;
+            } finally {
+              activeDeferred = undefined;
+              clearActiveTurn(state, turn);
+            }
+          }
+          return {};
+        },
+        notify(method) {
+          if (method === 'session/cancel') {
+            state.abortCount += 1;
+            activeDeferred?.resolve({ stopReason: 'cancelled' });
+          }
+        },
+        onNotification(listener) {
+          notificationListeners.add(listener);
+          return () => notificationListeners.delete(listener);
+        },
+        onClose(listener) {
+          closeListeners.add(listener);
+          return () => closeListeners.delete(listener);
+        },
+        async close() {
+          closed = true;
+          activeDeferred?.reject(new Error('ACP client closed'));
+          for (const listener of closeListeners) {
+            listener('closed');
+          }
+          closeListeners.clear();
+        },
+      };
+    },
+  });
+
+  return {
+    factory,
+    state,
+    agent: { ...AGENT, model: 'antigravity/gemini-4-neon' },
+    async cleanup() {
+      await factory.close?.();
+      rmSync(rootDir, { recursive: true, force: true });
+    },
+  };
+}
+
 function defineAgentSessionContract(name, createHarness) {
-  test(`${name}: prompt resolves only after the turn completes`, async () => {
-    const { factory, state } = createHarness();
-    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent: AGENT, cwd: '/tmp/workspace' });
+  test(`${name}: prompt resolves only after the turn completes`, async (t) => {
+    const harness = createHarness();
+    const { factory, state, agent = AGENT } = harness;
+    t.after(() => harness.cleanup?.());
+    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent, cwd: '/tmp/workspace' });
 
     let settled = false;
     const prompt = session.prompt('hello').then(() => {
@@ -349,9 +490,11 @@ function defineAgentSessionContract(name, createHarness) {
     assert.equal(settled, true);
   });
 
-  test(`${name}: subscribe receives text deltas in turn order while prompt is active`, async () => {
-    const { factory, state } = createHarness();
-    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent: AGENT, cwd: '/tmp/workspace' });
+  test(`${name}: subscribe receives text deltas in turn order while prompt is active`, async (t) => {
+    const harness = createHarness();
+    const { factory, state, agent = AGENT } = harness;
+    t.after(() => harness.cleanup?.());
+    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent, cwd: '/tmp/workspace' });
     const deltas = [];
     session.subscribe((event) => {
       if (event.type === 'text_delta') {
@@ -373,9 +516,11 @@ function defineAgentSessionContract(name, createHarness) {
     assert.deepEqual(deltas, ['first ', 'second']);
   });
 
-  test(`${name}: abort makes the active prompt return`, async () => {
-    const { factory, state } = createHarness();
-    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent: AGENT, cwd: '/tmp/workspace' });
+  test(`${name}: abort makes the active prompt return`, async (t) => {
+    const harness = createHarness();
+    const { factory, state, agent = AGENT } = harness;
+    t.after(() => harness.cleanup?.());
+    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent, cwd: '/tmp/workspace' });
 
     const prompt = session.prompt('slow turn');
     await waitFor(() => state.activeTurn?.text === 'slow turn', `${name} abortable turn`);
@@ -388,20 +533,24 @@ function defineAgentSessionContract(name, createHarness) {
     assert.equal(state.abortCount, 1);
   });
 
-  test(`${name}: dispose makes the session unusable`, async () => {
-    const { factory } = createHarness();
-    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent: AGENT, cwd: '/tmp/workspace' });
+  test(`${name}: dispose makes the session unusable`, async (t) => {
+    const harness = createHarness();
+    const { factory, agent = AGENT } = harness;
+    t.after(() => harness.cleanup?.());
+    const session = await factory({ conversation: { id: 'thread-1', links: [] }, agent, cwd: '/tmp/workspace' });
 
     session.dispose();
 
     await assert.rejects(() => session.prompt('after dispose'), /disposed/);
   });
 
-  test(`${name}: resume preserves the provided session id`, async () => {
-    const { factory, state } = createHarness();
+  test(`${name}: resume preserves the provided session id`, async (t) => {
+    const harness = createHarness();
+    const { factory, state, agent = AGENT } = harness;
+    t.after(() => harness.cleanup?.());
     const session = await factory({
       conversation: { id: 'thread-1', links: [] },
-      agent: AGENT,
+      agent,
       cwd: '/tmp/workspace',
       resume: { sessionId: `${factory.backend}-existing`, resumeRef: '/tmp/existing.jsonl' },
     });
@@ -420,6 +569,8 @@ function defineAgentSessionContract(name, createHarness) {
 defineAgentSessionContract('pi adapter with fake backend', createPiAdapterHarness);
 
 defineAgentSessionContract('claude agent sdk adapter with fake backend', createClaudeAdapterHarness);
+
+defineAgentSessionContract('agy acp adapter with fake backend', createAgyAcpAdapterHarness);
 
 test('pi adapter maps assistant messages and run end to the common session contract', async () => {
   const { factory, state } = createPiAdapterHarness();
@@ -482,41 +633,63 @@ async function runRealBackendSmoke(t, factory) {
       ? (process.env.SKY_CLAUDE_AGENT_BACKEND_SMOKE_MODEL ??
         process.env.SKY_AGENT_BACKEND_SMOKE_MODEL ??
         settings.model)
-      : (process.env.SKY_PI_AGENT_BACKEND_SMOKE_MODEL ??
-        process.env.SKY_AGENT_BACKEND_SMOKE_MODEL ??
-        settings.model);
+      : factory.backend === 'agy-acp'
+        ? (process.env.SKY_AGY_ACP_AGENT_BACKEND_SMOKE_MODEL ??
+          process.env.SKY_AGENT_BACKEND_SMOKE_MODEL ??
+          settings.model)
+        : (process.env.SKY_PI_AGENT_BACKEND_SMOKE_MODEL ??
+          process.env.SKY_AGENT_BACKEND_SMOKE_MODEL ??
+          settings.model);
   if (!model) {
-    t.skip(`Set SKY_${factory.backend === 'pi' ? 'PI' : 'CLAUDE'}_AGENT_BACKEND_SMOKE_MODEL.`);
+    const envVar =
+      factory.backend === 'pi'
+        ? 'SKY_PI_AGENT_BACKEND_SMOKE_MODEL'
+        : factory.backend === 'claude-agent-sdk'
+          ? 'SKY_CLAUDE_AGENT_BACKEND_SMOKE_MODEL'
+          : 'SKY_AGY_ACP_AGENT_BACKEND_SMOKE_MODEL';
+    t.skip(`Set ${envVar}.`);
     return;
   }
   if (factory.backend === 'claude-agent-sdk' && !model.startsWith('anthropic/')) {
     t.skip('Set SKY_CLAUDE_AGENT_BACKEND_SMOKE_MODEL to an anthropic/... model for Claude Agent SDK smoke.');
     return;
   }
+  if (factory.backend === 'agy-acp' && !model.startsWith('antigravity/')) {
+    t.skip('Set SKY_AGY_ACP_AGENT_BACKEND_SMOKE_MODEL to an antigravity/... model for Antigravity ACP smoke.');
+    return;
+  }
 
   await withTempWorkspace(async (workspace) => {
+    const systemPrompt =
+      'Reply briefly. This is a manual Sky agent backend smoke test. When asked for the Sky smoke marker, include SKY_PROMPT_MARKER_9417 verbatim.';
     const session = await factory({
       conversation: { id: `manual-smoke-${factory.backend}-${Date.now()}`, links: [] },
       cwd: process.env.SKY_AGENT_BACKEND_SMOKE_WORKSPACE ?? settings.workspace ?? workspace,
       agent: {
         name: 'manual-smoke',
-        systemPrompt: 'Reply briefly. This is a manual Sky agent backend smoke test.',
+        systemPrompt,
         model,
         tools: [],
         maxTurns: 1,
       },
     });
     const deltas = [];
-    const unsubscribe = session.subscribe((event) => deltas.push(event.delta));
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === 'text_delta') {
+        deltas.push(event.delta);
+      }
+    });
 
     try {
-      await session.prompt('Reply exactly: sky-smoke-ok');
+      await session.prompt('Reply with the Sky smoke marker.');
       assert.ok(session.sessionId, `${factory.backend} should expose a session id`);
-      assert.ok(deltas.join('').trim().length > 0, `${factory.backend} should stream text`);
+      assert.match(deltas.join(''), /SKY_PROMPT_MARKER_9417/);
 
       const sessionId = session.sessionId;
+      deltas.length = 0;
       await session.prompt('Reply with one short word.');
       assert.equal(session.sessionId, sessionId, `${factory.backend} should resume the same session id`);
+      assert.ok(deltas.join('').trim().length > 0, `${factory.backend} should stream resumed text`);
     } finally {
       unsubscribe();
       session.dispose();
@@ -532,4 +705,17 @@ test('manual smoke: real pi backend streams and resumes', { skip: !smokeEnabled 
 
 test('manual smoke: real claude agent sdk backend streams and resumes', { skip: !smokeEnabled }, async (t) => {
   await runRealBackendSmoke(t, createDefaultClaudeAgentSdkSessionFactory);
+});
+
+test('manual smoke: real agy acp backend streams and resumes', { skip: !smokeEnabled }, async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'sky-agy-smoke-home-'));
+  const factory = createAgyAcpSessionFactory({
+    skyHome: createSkyHome({ rootDir: tempRoot }),
+  });
+  try {
+    await runRealBackendSmoke(t, factory);
+  } finally {
+    await factory.close?.();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });

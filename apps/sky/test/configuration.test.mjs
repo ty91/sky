@@ -446,3 +446,32 @@ test('configuration errors do not retain malformed input containing a secret', a
     );
   });
 });
+
+test('agy-acp configuration completes without secrets and enforces antigravity/<model> validation', async () => {
+  await withConfiguration(async ({ configuration, home }) => {
+    assert.throws(
+      () =>
+        configuration.patch(0, {
+          agentBackend: 'agy-acp',
+          model: 'anthropic/claude-opus-4-7',
+          workspace: home.workspaceDir,
+        }),
+      (error) => error instanceof ConfigurationError && error.code === 'invalid_value',
+    );
+
+    const configured = configuration.patch(0, {
+      agentBackend: 'agy-acp',
+      model: 'antigravity/gemini-4-neon',
+      effort: 'high',
+      workspace: home.workspaceDir,
+    });
+    assert.equal(configured.public.complete, true);
+    assert.equal(configured.public.settings.agentBackend, 'agy-acp');
+    assert.equal(configured.public.settings.model, 'antigravity/gemini-4-neon');
+
+    const runtime = configuration.resolveRuntime();
+    assert.equal(runtime.settings.agentBackend, 'agy-acp');
+    assert.equal(runtime.settings.model, 'antigravity/gemini-4-neon');
+    assert.equal(runtime.settings.effort, 'high');
+  });
+});

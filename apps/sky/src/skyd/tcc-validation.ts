@@ -144,7 +144,7 @@ export function createTccValidation(options: {
           evidence.push({ at: new Date().toISOString(), event: JSON.parse(serialized) });
         };
         const createBackend = options.createBackend ?? createObservedValidationBackend;
-        factory = createBackend(settings, record);
+        factory = createBackend(settings, record, options.paths);
         const tools = request.route === 'bash' ? ['Bash'] : [request.operation === 'read' ? 'Read' : 'Write'];
         session = await factory({
           conversation: { id: `tcc-validation:${id}`, links: [] },

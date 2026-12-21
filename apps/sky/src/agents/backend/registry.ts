@@ -1,3 +1,4 @@
+import { createAgyAcpSessionFactory } from './agy-acp.js';
 import { createClaudeAgentSdkSessionFactory } from './claude.js';
 import { createPiSessionFactory } from './pi.js';
 import {
@@ -65,6 +66,30 @@ const BACKEND_DESCRIPTORS: Readonly<Record<AgentBackend, BackendDescriptor>> = {
             ? { env: options.env }
             : {}),
         ...(options.claudeDiagnostics ? { diagnostics: options.claudeDiagnostics } : {}),
+      });
+    },
+  },
+  'agy-acp': {
+    id: 'agy-acp',
+    displayName: 'Antigravity ACP',
+    requiredSecrets: [],
+    validateModel(model) {
+      const base = validateProviderModel(model);
+      if (!base.ok) {
+        return base;
+      }
+      if (!model.startsWith('antigravity/')) {
+        return {
+          ok: false,
+          message: 'Antigravity ACP models must use the antigravity/<model> form.',
+        };
+      }
+      return { ok: true };
+    },
+    createSessionFactory(options) {
+      return createAgyAcpSessionFactory({
+        ...(options.skyHome ? { skyHome: options.skyHome } : {}),
+        ...(options.env ? { env: options.env } : {}),
       });
     },
   },

@@ -74,6 +74,7 @@ test('SkyHome resolves every managed path from the default and overridden root',
     memoryCursorFile: path.join(homeDir, '.sky', 'memory-cursors.json'),
     maintenanceStateFile: path.join(homeDir, '.sky', 'maintenance-state.json'),
     workspaceDir: path.join(homeDir, '.sky', 'workspace'),
+    agyDir: path.join(homeDir, '.sky', 'agy'),
     source: 'default',
   });
   assert.equal(Object.isFrozen(defaultHome), true);

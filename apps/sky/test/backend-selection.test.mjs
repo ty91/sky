@@ -24,11 +24,17 @@ test('resolveAgentSessionFactory exposes the claude-agent-sdk backend', () => {
   assert.equal(createSession.backend, 'claude-agent-sdk');
 });
 
+test('resolveAgentSessionFactory exposes the agy-acp backend', () => {
+  const createSession = resolveAgentSessionFactory('agy-acp');
+
+  assert.equal(createSession.backend, 'agy-acp');
+});
+
 test('listBackendDescriptors and getBackendDescriptor expose registered backends', () => {
   const descriptors = listBackendDescriptors();
   assert.deepEqual(
     descriptors.map((descriptor) => descriptor.id),
-    ['pi', 'claude-agent-sdk'],
+    ['pi', 'claude-agent-sdk', 'agy-acp'],
   );
 
   const pi = getBackendDescriptor('pi');
@@ -41,8 +47,14 @@ test('listBackendDescriptors and getBackendDescriptor expose registered backends
   assert.equal(claude.displayName, 'Claude Agent SDK');
   assert.deepEqual(claude.requiredSecrets, ['claudeAgentSdk.oauthToken']);
 
+  const agy = getBackendDescriptor('agy-acp');
+  assert.equal(agy.id, 'agy-acp');
+  assert.equal(agy.displayName, 'Antigravity ACP');
+  assert.deepEqual(agy.requiredSecrets, []);
+
   assert.equal(isAgentBackend('pi'), true);
   assert.equal(isAgentBackend('claude-agent-sdk'), true);
+  assert.equal(isAgentBackend('agy-acp'), true);
   assert.equal(isAgentBackend('unknown-backend'), false);
 });
 
@@ -61,6 +73,17 @@ test('backend descriptor validateModel enforces per-backend model formats', () =
     message: 'Claude Agent SDK models must use the anthropic/<model> form.',
   });
   assert.deepEqual(claude.validateModel('invalid'), {
+    ok: false,
+    message: 'model must use the provider/model form.',
+  });
+
+  const agy = getBackendDescriptor('agy-acp');
+  assert.deepEqual(agy.validateModel('antigravity/gemini-4-neon'), { ok: true });
+  assert.deepEqual(agy.validateModel('anthropic/claude-sonnet-4-6'), {
+    ok: false,
+    message: 'Antigravity ACP models must use the antigravity/<model> form.',
+  });
+  assert.deepEqual(agy.validateModel('invalid'), {
     ok: false,
     message: 'model must use the provider/model form.',
   });

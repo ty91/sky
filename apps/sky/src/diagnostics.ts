@@ -18,6 +18,7 @@ import { getServiceStatus, type ServiceStatus } from './service/launch-agent.js'
 import type { SkyHome } from './sky-home.js';
 import type { DaemonStatus } from './skyd/types.js';
 import { inspectPiBackend } from './connections.js';
+import { resolveAgyExecutable } from './agents/backend/agy-executable.js';
 import { PRODUCT_VERSION } from './product-version.js';
 import { RUNTIME_KIND } from './runtime-identity.js';
 
@@ -402,6 +403,39 @@ async function credentialChecks(
           ),
         ];
       }
+    }
+    case 'agy-acp': {
+      const modelValid = modelShapeValid && model.startsWith('antigravity/');
+      const executable = resolveAgyExecutable({ homeDir });
+      if (!modelValid) {
+        return [
+          check(
+            'configuration.backend',
+            'fail',
+            'Antigravity ACP backend configuration is incomplete or invalid.',
+            'Antigravity ACP models must use the antigravity/<model> form.',
+            'Configure an antigravity/<model> model and ensure the `agy` CLI is installed.',
+          ),
+        ];
+      }
+      if (!executable) {
+        return [
+          check(
+            'configuration.backend',
+            'fail',
+            'Antigravity ACP executable was not found.',
+            'The `agy` CLI was not found on PATH or standard install locations.',
+            'Install Antigravity CLI (`agy`) or set SKY_AGY_EXECUTABLE, then run `sky doctor` again.',
+          ),
+        ];
+      }
+      return [
+        check(
+          'configuration.backend',
+          'pass',
+          'Antigravity ACP backend, model, and executable are configured.',
+        ),
+      ];
     }
     default: {
       const exhaustive: never = settings.agentBackend;

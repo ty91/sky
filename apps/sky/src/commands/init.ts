@@ -166,9 +166,7 @@ async function secretChoice(
 }
 
 function formatBackendChoices(): string {
-  return AGENT_BACKENDS.length === 2
-    ? `${AGENT_BACKENDS[0]} or ${AGENT_BACKENDS[1]}`
-    : AGENT_BACKENDS.join(', ');
+  return AGENT_BACKENDS.join(', ');
 }
 
 async function interactiveInput(current: ControlConfiguration): Promise<InitInput> {

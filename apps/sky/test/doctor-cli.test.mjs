@@ -755,3 +755,51 @@ test('doctor distinguishes workspace root symlink, type, and permission failures
     });
   }
 });
+
+test('doctor checks agy-acp model format and agy executable presence', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-doctor-agy-'));
+  const home = createSkyHome({ homeDir });
+  prepareSkyHome(home);
+  const binDir = path.join(homeDir, 'bin');
+  const fakeAgy = path.join(binDir, 'agy');
+  try {
+    await mkdir(binDir, { recursive: true, mode: 0o700 });
+    await writeFile(fakeAgy, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    await chmod(fakeAgy, 0o700);
+    await writeFile(
+      home.settingsFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 1,
+        agentBackend: 'agy-acp',
+        model: 'antigravity/gemini-4-neon',
+        workspace: home.workspaceDir,
+      }),
+      { mode: 0o600 },
+    );
+
+    const present = await runCli(['doctor', '--json'], {
+      ...process.env,
+      HOME: homeDir,
+      SKY_AGY_EXECUTABLE: fakeAgy,
+    });
+    const presentReport = JSON.parse(present.stdout);
+    assert.equal(
+      presentReport.checks.find((check) => check.id === 'configuration.backend')?.status,
+      'pass',
+    );
+
+    const missing = await runCli(['doctor', '--json'], {
+      ...process.env,
+      HOME: homeDir,
+      SKY_AGY_EXECUTABLE: path.join(homeDir, 'missing-agy'),
+    });
+    assert.equal(missing.code, 1);
+    const missingReport = JSON.parse(missing.stdout);
+    const backendCheck = missingReport.checks.find((check) => check.id === 'configuration.backend');
+    assert.equal(backendCheck?.status, 'fail');
+    assert.match(backendCheck?.summary ?? '', /executable was not found/);
+  } finally {
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});

@@ -28,6 +28,7 @@ export type SkyHome = Readonly<{
   memoryCursorFile: string;
   maintenanceStateFile: string;
   workspaceDir: string;
+  agyDir: string;
   source: 'default' | 'override';
 }>;
 
@@ -270,6 +271,7 @@ export function createSkyHome(options: CreateSkyHomeOptions = {}): SkyHome {
     memoryCursorFile: path.join(rootDir, 'memory-cursors.json'),
     maintenanceStateFile: path.join(rootDir, 'maintenance-state.json'),
     workspaceDir: path.join(rootDir, 'workspace'),
+    agyDir: path.join(rootDir, 'agy'),
     source,
   });
 }

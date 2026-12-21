@@ -35,7 +35,7 @@ export type CreateAgentSessionOptions = {
   resume?: { sessionId: string; resumeRef?: string; systemPrompt?: string };
 };
 
-export const AGENT_BACKENDS = ['pi', 'claude-agent-sdk'] as const;
+export const AGENT_BACKENDS = ['pi', 'claude-agent-sdk', 'agy-acp'] as const;
 
 export type AgentBackend = (typeof AGENT_BACKENDS)[number];
 
