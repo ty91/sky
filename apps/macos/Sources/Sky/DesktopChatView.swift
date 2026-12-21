@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 enum DesktopChatTarget: Equatable, Sendable {
     case main
     case sideChat(String)
-    case sideChatDraft(parentMessageId: String?, parentPreview: String?)
+    case sideChatDraft
 }
 
 private struct ExportedAttachmentFile: FileDocument {
@@ -67,21 +67,6 @@ struct DesktopChatView: View {
         case .sideChatDraft:
             return nil
         }
-    }
-
-    private var draftParentMessageId: String? {
-        if case .sideChatDraft(let parentMessageId, _) = target {
-            return parentMessageId
-        }
-        return nil
-    }
-
-    private var draftParentPreview: String? {
-        if case .sideChatDraft(_, let parentPreview) = target {
-            let trimmed = parentPreview?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed?.isEmpty == false ? trimmed : nil
-        }
-        return nil
     }
 
     private var conversation: ConversationSummary? {
@@ -205,6 +190,7 @@ struct DesktopChatView: View {
                 endPoint: .bottom
             )
             .frame(height: 76)
+            .padding(.trailing, 14)
             .allowsHitTesting(false)
 
             HStack(spacing: 10) {
@@ -459,9 +445,12 @@ struct DesktopChatView: View {
     }
 
     private var conversationStreamBody: some View {
-        ZStack(alignment: .bottom) {
+        VStack(spacing: 0) {
             ScrollViewReader { proxy in
-                ScrollView {
+                SkyScrollView(
+                    topIndicatorInset: isSplitPane ? 4 : 56,
+                    bottomIndicatorInset: 4
+                ) {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         Color.clear
                             .frame(height: isSplitPane ? 12 : 62)
@@ -513,16 +502,7 @@ struct DesktopChatView: View {
                                     Task {
                                         await handleAttachmentTap(attachment)
                                     }
-                                },
-                                onContinueInSideChat: isMainThread
-                                    ? {
-                                        let preview = String(message.content.prefix(160))
-                                        model.openSideChatDraftInSplit(
-                                            parentMessageId: message.id,
-                                            parentPreview: preview
-                                        )
-                                    }
-                                    : nil
+                                }
                             )
                             .id(message.id)
                         }
@@ -552,7 +532,7 @@ struct DesktopChatView: View {
                         }
 
                         Color.clear
-                            .frame(height: isSplitPane ? 132 : 156)
+                            .frame(height: 18)
                             .id(bottomAnchorId)
                     }
                     .frame(maxWidth: isSplitPane ? .infinity : 740)
@@ -578,56 +558,48 @@ struct DesktopChatView: View {
                     scrollToBottom(proxy, animated: false)
                 }
             }
-
-            VStack(spacing: 0) {
+            .overlay(alignment: .bottom) {
                 LinearGradient(
                     colors: [
                         SkyPalette.canvasBackground.opacity(0),
-                        SkyPalette.canvasBackground.opacity(0.95),
                         SkyPalette.canvasBackground,
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 24)
+                .frame(height: 18)
+                .padding(.trailing, 14)
                 .allowsHitTesting(false)
-
-                VStack(spacing: 8) {
-                    if let preview = draftParentPreview {
-                        DraftQuoteStrip(preview: preview) {
-                            model.clearDraftParentContext(inSplitPane: isSplitPane)
-                        }
-                    }
-
-                    DesktopComposerView(
-                        model: model,
-                        store: store,
-                        hostModel: hostModel,
-                        draftText: $draftText,
-                        pendingAttachments: $pendingAttachments,
-                        editingAttachments: editingQueuedAttachments,
-                        isEditingQueuedMessage: editingQueuedMessage != nil,
-                        isCompact: isSplitPane,
-                        focusNonce: composerFocusNonce,
-                        activeModel: activeModelSelection,
-                        isRunning: activeTurn != nil,
-                        isDisabled: !store.isConnected || (isMainThread && conversationId == nil),
-                        onSelectModel: handleSelectModel,
-                        onSend: sendCurrentDraft,
-                        onSaveQueuedEdit: saveEditingQueuedMessage,
-                        onCancelQueuedEdit: cancelEditingQueuedMessage,
-                        onRemoveEditingAttachment: { attachmentId in
-                            editingQueuedAttachments.removeAll(where: { $0.id == attachmentId })
-                        },
-                        onAbort: abortCurrentTurn
-                    )
-                }
-                .frame(maxWidth: isSplitPane ? .infinity : 740)
-                .padding(.horizontal, isSplitPane ? 14 : 28)
-                .padding(.bottom, 14)
-                .frame(maxWidth: .infinity)
-                .background(SkyPalette.canvasBackground)
             }
+
+            DesktopComposerView(
+                model: model,
+                store: store,
+                hostModel: hostModel,
+                draftText: $draftText,
+                pendingAttachments: $pendingAttachments,
+                editingAttachments: editingQueuedAttachments,
+                isEditingQueuedMessage: editingQueuedMessage != nil,
+                isCompact: isSplitPane,
+                focusNonce: composerFocusNonce,
+                activeModel: activeModelSelection,
+                isRunning: activeTurn != nil,
+                isDisabled: !store.isConnected || (isMainThread && conversationId == nil),
+                onSelectModel: handleSelectModel,
+                onSend: sendCurrentDraft,
+                onSaveQueuedEdit: saveEditingQueuedMessage,
+                onCancelQueuedEdit: cancelEditingQueuedMessage,
+                onRemoveEditingAttachment: { attachmentId in
+                    editingQueuedAttachments.removeAll(where: { $0.id == attachmentId })
+                },
+                onAbort: abortCurrentTurn
+            )
+            .frame(maxWidth: isSplitPane ? .infinity : 740)
+            .padding(.horizontal, isSplitPane ? 14 : 28)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
+            .frame(maxWidth: .infinity)
+            .background(SkyPalette.canvasBackground)
         }
     }
 
@@ -672,11 +644,9 @@ struct DesktopChatView: View {
             }
         } else {
             let modelOverride = activeModelSelection
-            let parentId = draftParentMessageId
             Task {
                 await model.sendFromSideChatDraft(
                     inSplitPane: isSplitPane,
-                    parentMessageId: parentId,
                     text: text,
                     attachments: attachments,
                     model: modelOverride
@@ -812,45 +782,6 @@ struct DesktopChatView: View {
     }
 }
 
-private struct DraftQuoteStrip: View {
-    let preview: String
-    let onClear: () -> Void
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(SkyPalette.primaryInk.opacity(0.45))
-                .frame(width: 3, height: 28)
-
-            Text(preview)
-                .font(.system(size: 12))
-                .foregroundStyle(SkyPalette.secondaryInk)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: onClear) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(SkyPalette.tertiaryInk)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(SkyPalette.subtleFill))
-            }
-            .buttonStyle(.plain)
-            .help("인용 제거")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(SkyPalette.subtleFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
-        )
-    }
-}
-
 private struct PanelHeaderIconButton: View {
     let systemImage: String
     let helpText: String
@@ -880,13 +811,13 @@ private struct DesktopMessageBubble: View {
     let downloadingAttachmentId: String?
     let isCompact: Bool
     let onTapAttachment: (ConversationAttachment) -> Void
-    let onContinueInSideChat: (() -> Void)?
-
-    @State private var isHovering = false
-    @State private var copied = false
 
     private var displayContent: String {
         streamingOverride ?? message.content
+    }
+
+    private var canCopyContent: Bool {
+        !displayContent.isEmpty && message.status != .streaming
     }
 
     private var isUser: Bool {
@@ -912,9 +843,6 @@ private struct DesktopMessageBubble: View {
         HStack(alignment: .bottom, spacing: 8) {
             if isUser {
                 Spacer(minLength: spacerMinLength)
-                if isHovering && !displayContent.isEmpty {
-                    hoverActionButtons
-                }
             }
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
@@ -943,8 +871,16 @@ private struct DesktopMessageBubble: View {
                                 .lineSpacing(4)
                                 .foregroundStyle(SkyPalette.userBubbleForeground)
                                 .textSelection(.enabled)
+                                .contextMenu {
+                                    if canCopyContent {
+                                        copyMenuItem
+                                    }
+                                }
                         } else {
-                            SkyMarkdownContentView(source: displayContent)
+                            SkyMarkdownContentView(
+                                source: displayContent,
+                                copyText: canCopyContent ? displayContent : nil
+                            )
                         }
                     }
                     .padding(.horizontal, 15)
@@ -953,6 +889,12 @@ private struct DesktopMessageBubble: View {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(isUser ? SkyPalette.userBubble : SkyPalette.assistantBubble)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contextMenu {
+                        if canCopyContent {
+                            copyMenuItem
+                        }
+                    }
                 } else if message.status == .streaming {
                     ProgressView()
                         .controlSize(.small)
@@ -1000,45 +942,17 @@ private struct DesktopMessageBubble: View {
             }
 
             if !isUser {
-                if isHovering && !displayContent.isEmpty && message.status != .streaming {
-                    hoverActionButtons
-                }
                 Spacer(minLength: spacerMinLength)
             }
         }
-        .onHover { isHovering = $0 }
     }
 
-    private var hoverActionButtons: some View {
-        HStack(spacing: 4) {
-            if let onContinueInSideChat {
-                Button(action: onContinueInSideChat) {
-                    Image(systemName: "arrow.branch")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(SkyPalette.secondaryInk)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(SkyPalette.subtleFill))
-                }
-                .buttonStyle(.plain)
-                .help("사이드챗에서 이어묻기")
-            }
-
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(displayContent, forType: .string)
-                copied = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                    copied = false
-                }
-            } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(copied ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(SkyPalette.subtleFill))
-            }
-            .buttonStyle(.plain)
-            .help("복사")
+    private var copyMenuItem: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(displayContent, forType: .string)
+        } label: {
+            Label("복사", systemImage: "doc.on.doc")
         }
     }
 }

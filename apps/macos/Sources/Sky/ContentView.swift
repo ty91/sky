@@ -302,15 +302,12 @@ struct ContentView: View {
                 hostModel: hostModel,
                 target: .sideChat(id)
             )
-        case .sideChatDraft(let parentMessageId, let parentPreview):
+        case .sideChatDraft:
             DesktopChatView(
                 model: model,
                 store: store,
                 hostModel: hostModel,
-                target: .sideChatDraft(
-                    parentMessageId: parentMessageId,
-                    parentPreview: parentPreview
-                )
+                target: .sideChatDraft
             )
         case .memory:
             DesktopMemoryView(
@@ -337,7 +334,7 @@ struct ContentView: View {
             SkyPalette.settingsCanvasBackground
                 .ignoresSafeArea()
 
-            ScrollView {
+            SkyScrollView(topIndicatorInset: 52, bottomIndicatorInset: 4) {
                 VStack(alignment: .leading, spacing: 20) {
                     Color.clear
                         .frame(height: 52)
@@ -420,7 +417,7 @@ struct ContentView: View {
             SkyPalette.settingsCanvasBackground
                 .ignoresSafeArea()
 
-            ScrollView {
+            SkyScrollView(topIndicatorInset: 52, bottomIndicatorInset: 4) {
                 VStack(alignment: .leading, spacing: 20) {
                     Color.clear
                         .frame(height: 52)

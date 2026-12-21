@@ -6,7 +6,7 @@ import SwiftUI
 enum DesktopDestination: Equatable, Sendable {
     case mainChat
     case sideChat(String)
-    case sideChatDraft(parentMessageId: String?, parentPreview: String?)
+    case sideChatDraft
     case memory
     case routines
     case settings(DesktopSettingsSection)
@@ -14,7 +14,7 @@ enum DesktopDestination: Equatable, Sendable {
 
 enum DesktopRightPanelMode: Equatable, Sendable {
     case sideChat(String)
-    case sideChatDraft(parentMessageId: String?, parentPreview: String?)
+    case sideChatDraft
     case inspector
 }
 
@@ -291,11 +291,11 @@ final class SkyDesktopModel: ObservableObject {
         syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
     }
 
-    func openNewSideChatDraft(parentMessageId: String? = nil, parentPreview: String? = nil) {
+    func openNewSideChatDraft() {
         guard store.isConnected else { return }
         let previousDestination = destination
         draftModelOverride = nil
-        destination = .sideChatDraft(parentMessageId: parentMessageId, parentPreview: parentPreview)
+        destination = .sideChatDraft
         syncSubscriptions(previousDestination: previousDestination, previousRightPanel: rightPanelMode)
     }
 
@@ -318,26 +318,14 @@ final class SkyDesktopModel: ObservableObject {
         syncSubscriptions(previousDestination: previousDestination, previousRightPanel: previousRightPanel)
     }
 
-    func openSideChatDraftInSplit(parentMessageId: String? = nil, parentPreview: String? = nil) {
+    func openSideChatDraftInSplit() {
         guard store.isConnected else { return }
         let previousRightPanel = rightPanelMode
         splitDraftModelOverride = nil
         withAnimation(.easeOut(duration: 0.2)) {
-            rightPanelMode = .sideChatDraft(parentMessageId: parentMessageId, parentPreview: parentPreview)
+            rightPanelMode = .sideChatDraft
         }
         syncSubscriptions(previousDestination: destination, previousRightPanel: previousRightPanel)
-    }
-
-    func clearDraftParentContext(inSplitPane: Bool) {
-        if inSplitPane {
-            if case .sideChatDraft = rightPanelMode {
-                rightPanelMode = .sideChatDraft(parentMessageId: nil, parentPreview: nil)
-            }
-        } else {
-            if case .sideChatDraft = destination {
-                destination = .sideChatDraft(parentMessageId: nil, parentPreview: nil)
-            }
-        }
     }
 
     func toggleQuickSideChatSplit() {
@@ -386,13 +374,13 @@ final class SkyDesktopModel: ObservableObject {
             }
             destination = .sideChat(id)
             store.selectedConversationId = id
-        case .sideChatDraft(let parentMessageId, let parentPreview):
+        case .sideChatDraft:
             draftModelOverride = splitDraftModelOverride
             splitDraftModelOverride = nil
             withAnimation(.easeOut(duration: 0.2)) {
                 rightPanelMode = nil
             }
-            destination = .sideChatDraft(parentMessageId: parentMessageId, parentPreview: parentPreview)
+            destination = .sideChatDraft
         case .inspector, nil:
             break
         }
@@ -447,15 +435,13 @@ final class SkyDesktopModel: ObservableObject {
 
     func sendFromSideChatDraft(
         inSplitPane: Bool,
-        parentMessageId: String?,
         text: String,
         attachments: [(filename: String, mimeType: String, data: Data)],
         model modelOverride: String?
     ) async {
         guard store.isConnected else { return }
         guard let created = await store.createSideChat(
-            model: modelOverride,
-            parentMessageId: parentMessageId
+            model: modelOverride
         ) else {
             return
         }

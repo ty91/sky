@@ -82,7 +82,7 @@ struct DesktopSearchSheet: View {
                         Spacer()
                     }
                 } else {
-                    ScrollView {
+                    SkyScrollView(topIndicatorInset: 4, bottomIndicatorInset: 4) {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(store.messageSearchResults) { result in
                                 SearchResultRow(result: result) {

@@ -184,7 +184,7 @@ struct DesktopSidebarView: View {
             .padding(.top, 10)
             .padding(.bottom, 6)
 
-            ScrollView {
+            SkyScrollView(topIndicatorInset: 2, bottomIndicatorInset: 2) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if !runningSideChats.isEmpty {
                         Button {
@@ -310,7 +310,7 @@ struct DesktopSidebarView: View {
             }
             .buttonStyle(.plain)
 
-            ScrollView {
+            SkyScrollView(topIndicatorInset: 2, bottomIndicatorInset: 2) {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(DesktopSettingsSection.allCases) { section in
                         SettingsNavPillRow(

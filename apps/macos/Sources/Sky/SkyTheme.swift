@@ -419,6 +419,7 @@ private enum MarkdownSegment: Identifiable {
 
 struct SkyMarkdownContentView: View {
     let source: String
+    var copyText: String? = nil
 
     private var segments: [MarkdownSegment] {
         var result: [MarkdownSegment] = []
@@ -483,11 +484,23 @@ struct SkyMarkdownContentView: View {
             ForEach(segments) { segment in
                 switch segment {
                 case .text(_, let content):
-                    renderedInlineText(content)
+                    let textView = renderedInlineText(content)
                         .font(.system(size: 14))
                         .lineSpacing(4)
                         .foregroundStyle(SkyPalette.primaryInk)
                         .textSelection(.enabled)
+                    if let copyText {
+                        textView.contextMenu {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(copyText, forType: .string)
+                            } label: {
+                                Label("복사", systemImage: "doc.on.doc")
+                            }
+                        }
+                    } else {
+                        textView
+                    }
                 case .code(_, let language, let content):
                     SkyCodeBlockCard(language: language, code: content)
                 }
@@ -557,5 +570,320 @@ private struct SkyCodeBlockCard: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(SkyPalette.cardBorder, lineWidth: 1)
         )
+    }
+}
+
+final class SkyOverlayScroller: NSScroller {
+    private var isPointerHovered = false
+    private var isDraggingKnob = false
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override class var isCompatibleWithOverlayScrollers: Bool {
+        true
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        invalidateKnobDisplay()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isPointerHovered = true
+        invalidateKnobDisplay()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isPointerHovered = false
+        invalidateKnobDisplay()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isDraggingKnob = true
+        invalidateKnobDisplay()
+        super.mouseDown(with: event)
+        isDraggingKnob = false
+        invalidateKnobDisplay()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawKnob()
+    }
+
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+    }
+
+    override func drawKnob() {
+        let knobRect = rect(for: .knob)
+        guard !knobRect.isEmpty, knobRect.width > 0, knobRect.height > 0 else { return }
+
+        let isVertical = bounds.height >= bounds.width
+        let isExpanded = isPointerHovered
+            || isDraggingKnob
+            || (isVertical ? knobRect.width > 7.5 : knobRect.height > 7.5)
+        let targetThickness: CGFloat = isExpanded ? 7.0 : 6.0
+
+        let pillRect: NSRect
+        if isVertical {
+            let thickness = min(targetThickness, knobRect.width)
+            let x = knobRect.maxX - thickness
+            let verticalInset: CGFloat = knobRect.height > 12 ? 2.0 : 0.0
+            let height = max(12, knobRect.height - verticalInset * 2)
+            let y = knobRect.minY + (knobRect.height - height) / 2
+            pillRect = NSRect(x: x, y: y, width: thickness, height: height)
+        } else {
+            let thickness = min(targetThickness, knobRect.height)
+            let y = knobRect.maxY - thickness
+            let horizontalInset: CGFloat = knobRect.width > 12 ? 2.0 : 0.0
+            let width = max(12, knobRect.width - horizontalInset * 2)
+            let x = knobRect.minX + (knobRect.width - width) / 2
+            pillRect = NSRect(x: x, y: y, width: width, height: thickness)
+        }
+
+        let radius = min(pillRect.width, pillRect.height) / 2
+        let path = NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius)
+        resolvedThumbColor(isHovered: isExpanded, isDragging: isDraggingKnob).setFill()
+        path.fill()
+    }
+
+    private func invalidateKnobDisplay() {
+        needsDisplay = true
+        layer?.sublayers?.forEach { $0.setNeedsDisplay() }
+    }
+
+    private func resolvedThumbColor(isHovered: Bool, isDragging: Bool) -> NSColor {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isDark {
+            if isDragging {
+                return NSColor(calibratedWhite: 1.0, alpha: 0.54)
+            }
+            if isHovered {
+                return NSColor(calibratedWhite: 1.0, alpha: 0.44)
+            }
+            return NSColor(calibratedWhite: 1.0, alpha: 0.28)
+        }
+        if isDragging {
+            return NSColor(calibratedWhite: 0.0, alpha: 0.36)
+        }
+        if isHovered {
+            return NSColor(calibratedWhite: 0.0, alpha: 0.27)
+        }
+        return NSColor(calibratedWhite: 0.0, alpha: 0.16)
+    }
+}
+
+@MainActor
+final class SkyScrollViewStyleGuard {
+    private weak var scrollView: NSScrollView?
+    nonisolated(unsafe) private var styleObservation: NSKeyValueObservation?
+    nonisolated(unsafe) private var preferenceObserver: NSObjectProtocol?
+    private var topInset: CGFloat = 0
+    private var bottomInset: CGFloat = 0
+    private var applyInsets = false
+
+    deinit {
+        styleObservation?.invalidate()
+        if let preferenceObserver {
+            NotificationCenter.default.removeObserver(preferenceObserver)
+        }
+    }
+
+    func attach(
+        to scrollView: NSScrollView,
+        topInset: CGFloat,
+        bottomInset: CGFloat,
+        applyInsets: Bool
+    ) {
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        self.applyInsets = applyInsets
+
+        if self.scrollView !== scrollView {
+            self.scrollView = scrollView
+            styleObservation?.invalidate()
+            styleObservation = scrollView.observe(\.scrollerStyle, options: [.new]) { [weak self] sv, change in
+                guard change.newValue != .overlay else { return }
+                Task { @MainActor [weak self, weak sv] in
+                    guard let self, let sv else { return }
+                    self.apply(to: sv)
+                }
+            }
+            if preferenceObserver == nil {
+                preferenceObserver = NotificationCenter.default.addObserver(
+                    forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, let sv = self.scrollView else { return }
+                        self.apply(to: sv)
+                    }
+                }
+            }
+        }
+
+        apply(to: scrollView)
+    }
+
+    private func apply(to scrollView: NSScrollView) {
+        var didChange = false
+
+        if scrollView.hasVerticalScroller, !(scrollView.verticalScroller is SkyOverlayScroller) {
+            let scroller = SkyOverlayScroller()
+            if let existing = scrollView.verticalScroller {
+                scroller.controlSize = existing.controlSize
+                scroller.doubleValue = existing.doubleValue
+                scroller.knobProportion = existing.knobProportion
+                scroller.isEnabled = existing.isEnabled
+            }
+            scrollView.verticalScroller = scroller
+            didChange = true
+        }
+
+        if scrollView.hasHorizontalScroller, !(scrollView.horizontalScroller is SkyOverlayScroller) {
+            let scroller = SkyOverlayScroller()
+            if let existing = scrollView.horizontalScroller {
+                scroller.controlSize = existing.controlSize
+                scroller.doubleValue = existing.doubleValue
+                scroller.knobProportion = existing.knobProportion
+                scroller.isEnabled = existing.isEnabled
+            }
+            scrollView.horizontalScroller = scroller
+            didChange = true
+        }
+
+        if scrollView.scrollerStyle != .overlay {
+            scrollView.scrollerStyle = .overlay
+            didChange = true
+        }
+
+        if applyInsets {
+            let target = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+            let current = scrollView.scrollerInsets
+            if current.top != target.top
+                || current.bottom != target.bottom
+                || current.left != target.left
+                || current.right != target.right {
+                scrollView.scrollerInsets = target
+                didChange = true
+            }
+        }
+
+        if didChange {
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            scrollView.tile()
+        }
+    }
+}
+
+private final class SkyScrollViewConfigHostView: NSView {
+    private let styleGuard = SkyScrollViewStyleGuard()
+    private var topInset: CGFloat = 0
+    private var bottomInset: CGFloat = 0
+    private var applyInsets = false
+
+    func configure(topInset: CGFloat, bottomInset: CGFloat, applyInsets: Bool) {
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        self.applyInsets = applyInsets
+        attachIfReady()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        attachIfReady()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        attachIfReady()
+    }
+
+    private func attachIfReady() {
+        guard window != nil, let scrollView = enclosingScrollView else { return }
+        styleGuard.attach(
+            to: scrollView,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            applyInsets: applyInsets
+        )
+    }
+}
+
+private struct SkyScrollViewConfigurator: NSViewRepresentable {
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+    let applyInsets: Bool
+
+    func makeNSView(context: Context) -> SkyScrollViewConfigHostView {
+        let view = SkyScrollViewConfigHostView()
+        view.configure(topInset: topInset, bottomInset: bottomInset, applyInsets: applyInsets)
+        return view
+    }
+
+    func updateNSView(_ nsView: SkyScrollViewConfigHostView, context: Context) {
+        nsView.configure(topInset: topInset, bottomInset: bottomInset, applyInsets: applyInsets)
+    }
+}
+
+struct SkyScrollView<Content: View>: View {
+    var axes: Axis.Set = .vertical
+    var showsIndicators: Bool = true
+    var topIndicatorInset: CGFloat = 4
+    var bottomIndicatorInset: CGFloat = 4
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if #available(macOS 14.0, *) {
+            ScrollView(axes, showsIndicators: showsIndicators) {
+                content()
+                    .background(
+                        SkyScrollViewConfigurator(
+                            topInset: topIndicatorInset,
+                            bottomInset: bottomIndicatorInset,
+                            applyInsets: false
+                        )
+                    )
+            }
+            .contentMargins(.top, topIndicatorInset, for: .scrollIndicators)
+            .contentMargins(.bottom, bottomIndicatorInset, for: .scrollIndicators)
+        } else {
+            ScrollView(axes, showsIndicators: showsIndicators) {
+                content()
+                    .background(
+                        SkyScrollViewConfigurator(
+                            topInset: topIndicatorInset,
+                            bottomInset: bottomIndicatorInset,
+                            applyInsets: true
+                        )
+                    )
+            }
+        }
     }
 }

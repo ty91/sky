@@ -67,7 +67,7 @@ struct DesktopSettingsView: View {
             SkyPalette.settingsCanvasBackground
                 .ignoresSafeArea()
 
-            ScrollView {
+            SkyScrollView(topIndicatorInset: 52, bottomIndicatorInset: 4) {
                 VStack(alignment: .leading, spacing: 22) {
                     Color.clear
                         .frame(height: 44)

@@ -117,7 +117,7 @@ struct DesktopMemoryView: View {
                         }
                         Spacer()
                     } else if selectedTab == .working || selectedTab == .core {
-                        ScrollView {
+                        SkyScrollView(topIndicatorInset: 4, bottomIndicatorInset: 4) {
                             documentCard(activeDocument)
                                 .padding(.bottom, 28)
                         }
@@ -193,7 +193,7 @@ struct DesktopMemoryView: View {
                 Spacer()
             } else {
                 HStack(alignment: .top, spacing: 14) {
-                    ScrollView {
+                    SkyScrollView(topIndicatorInset: 4, bottomIndicatorInset: 4) {
                         LazyVStack(alignment: .leading, spacing: 6) {
                             if selectedTab == .periodic, let overview {
                                 if !overview.weeklyEpisodes.isEmpty {
@@ -220,7 +220,7 @@ struct DesktopMemoryView: View {
                     }
                     .frame(width: 244)
 
-                    ScrollView {
+                    SkyScrollView(topIndicatorInset: 4, bottomIndicatorInset: 4) {
                         if isLoadingDocument {
                             SkyCard(padding: 24) {
                                 HStack {

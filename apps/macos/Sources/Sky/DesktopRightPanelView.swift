@@ -18,15 +18,12 @@ struct DesktopRightPanelView: View {
                     target: .sideChat(id),
                     isSplitPane: true
                 )
-            case .sideChatDraft(let parentMessageId, let parentPreview):
+            case .sideChatDraft:
                 DesktopChatView(
                     model: model,
                     store: store,
                     hostModel: hostModel,
-                    target: .sideChatDraft(
-                        parentMessageId: parentMessageId,
-                        parentPreview: parentPreview
-                    ),
+                    target: .sideChatDraft,
                     isSplitPane: true
                 )
             case .inspector:
@@ -111,7 +108,7 @@ private struct DesktopInspectorView: View {
                 .fill(SkyPalette.hairline)
                 .frame(height: 1)
 
-            ScrollView {
+            SkyScrollView(topIndicatorInset: 4, bottomIndicatorInset: 4) {
                 VStack(alignment: .leading, spacing: 16) {
                     hostBackendCard
                     activeSegmentCard

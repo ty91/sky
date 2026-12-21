@@ -677,11 +677,23 @@ private struct SkyPromptTextView: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.lastFocusNonce = focusNonce
+        context.coordinator.styleGuard.attach(
+            to: scrollView,
+            topInset: 2,
+            bottomInset: 2,
+            applyInsets: true
+        )
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.styleGuard.attach(
+            to: scrollView,
+            topInset: 2,
+            bottomInset: 2,
+            applyInsets: true
+        )
         guard let textView = context.coordinator.textView else { return }
 
         textView.isEditable = isEditable
@@ -718,6 +730,7 @@ private struct SkyPromptTextView: NSViewRepresentable {
         var parent: SkyPromptTextView
         weak var textView: ComposerNSTextView?
         var lastFocusNonce: Int = 0
+        let styleGuard = SkyScrollViewStyleGuard()
 
         init(parent: SkyPromptTextView) {
             self.parent = parent
