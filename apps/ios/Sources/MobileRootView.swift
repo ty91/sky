@@ -1,4 +1,3 @@
-import PhotosUI
 import SkyKit
 import SwiftUI
 import UIKit
@@ -181,7 +180,7 @@ struct MobileRootView: View {
                     }
                 )
                 .padding(.horizontal, 16)
-                .padding(.bottom, 68)
+                .padding(.bottom, 74)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -519,14 +518,7 @@ private struct MobileMainThreadView: View {
                 }
             }
 
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if let mainId = mainConversationId {
-                    MobilePhotoPickerToolbarButton(
-                        store: store,
-                        conversationId: mainId
-                    )
-                }
-
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     onOpenQuickSideChat()
                 } label: {

@@ -1,13 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct PendingAttachmentItem: Identifiable, Sendable {
-    let id = UUID()
-    let filename: String
-    let mimeType: String
-    let data: Data
-}
-
 private struct ExportableAttachmentDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     let data: Data
@@ -32,15 +25,12 @@ public struct ConversationDetailView: View {
     public let onOpenAttachment: ((ConversationAttachment, Data) -> Void)?
 
     @State private var draftText: String = ""
-    @State private var pendingAttachments: [PendingAttachmentItem] = []
+    @State private var pendingAttachments: [SkyPendingAttachment] = []
     @State private var editingQueuedMessage: QueuedMessage?
     @State private var editingQueuedAttachments: [ConversationAttachment] = []
     @State private var stashedDraftText: String = ""
-    @State private var stashedPendingAttachments: [PendingAttachmentItem] = []
+    @State private var stashedPendingAttachments: [SkyPendingAttachment] = []
     @State private var busyQueuedMessageId: String?
-    @State private var isShowingFileImporter = false
-    @State private var isShowingCustomModelAlert = false
-    @State private var customModelDraft = ""
     @State private var exportDocument: ExportableAttachmentDocument?
     @State private var exportFilename: String = "attachment"
     @State private var isShowingExporter = false
@@ -99,141 +89,134 @@ public struct ConversationDetailView: View {
         editingQueuedMessage != nil
     }
 
-    private var hasAnyAttachments: Bool {
-        !editingQueuedAttachments.isEmpty || !pendingAttachments.isEmpty
+    private var defaultModel: String? {
+        if let configured = store.daemonStatus?.agent.model, !configured.isEmpty {
+            return configured
+        }
+        if let configured = store.configuration?.settings.model, !configured.isEmpty {
+            return configured
+        }
+        return nil
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if hasMore {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if hasMore {
+                        HStack {
+                            Spacer()
+                            Button {
+                                Task {
+                                    await store.loadOlderMessages(conversationId: conversationId)
+                                }
+                            } label: {
+                                if store.loadingOlder {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Text("이전 메시지 불러오기")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(store.loadingOlder)
+                            Spacer()
+                        }
+                        .padding(.top, 8)
+                    }
+
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        if shouldShowTimestampDivider(at: index) {
                             HStack {
                                 Spacer()
-                                Button {
-                                    Task {
-                                        await store.loadOlderMessages(conversationId: conversationId)
-                                    }
-                                } label: {
-                                    if store.loadingOlder {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    } else {
-                                        Text("이전 메시지 불러오기")
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(store.loadingOlder)
+                                Text(SkyUIFormatters.chatTimestampDivider(fromMillis: message.createdAt))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
                                 Spacer()
                             }
-                            .padding(.top, 8)
+                            .padding(.top, index == 0 ? 4 : 12)
+                            .padding(.bottom, 4)
                         }
 
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            if shouldShowTimestampDivider(at: index) {
-                                HStack {
-                                    Spacer()
-                                    Text(SkyUIFormatters.chatTimestampDivider(fromMillis: message.createdAt))
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
+                        MessageBubbleView(
+                            message: message,
+                            activeTurn: activeTurn?.assistantMessageId == message.id ? activeTurn : nil,
+                            streamingOverride: activeTurn?.assistantMessageId == message.id && message.status == .streaming
+                                ? streamingText
+                                : nil,
+                            downloadingAttachmentId: downloadingAttachmentId,
+                            onTapAttachment: { attachment in
+                                Task {
+                                    await handleAttachmentTap(attachment)
                                 }
-                                .padding(.top, index == 0 ? 4 : 12)
-                                .padding(.bottom, 4)
                             }
-
-                            MessageBubbleView(
-                                message: message,
-                                activeTurn: activeTurn?.assistantMessageId == message.id ? activeTurn : nil,
-                                streamingOverride: activeTurn?.assistantMessageId == message.id && message.status == .streaming
-                                    ? streamingText
-                                    : nil,
-                                downloadingAttachmentId: downloadingAttachmentId,
-                                onTapAttachment: { attachment in
-                                    Task {
-                                        await handleAttachmentTap(attachment)
-                                    }
-                                }
-                            )
-                            .id(message.id)
-                        }
-
-                        if shouldShowStandaloneStreamingBubble, let activeTurn {
-                            StreamingBubbleView(
-                                text: streamingText,
-                                tools: activeTurn.tools
-                            )
-                            .id("streaming-\(activeTurn.turnId)")
-                        }
-
-                        if !queuedMessages.isEmpty {
-                            QueuedMessagesSectionView(
-                                queuedMessages: queuedMessages,
-                                isRunning: activeTurn != nil,
-                                editingQueuedMessageId: editingQueuedMessage?.id,
-                                busyQueuedMessageId: busyQueuedMessageId,
-                                onSendNow: promoteQueuedMessage,
-                                onEdit: beginEditingQueuedMessage,
-                                onCancelEdit: cancelEditingQueuedMessage,
-                                onRemove: removeQueuedMessage
-                            )
-                            .padding(.top, 4)
-                        }
-
-                        Color.clear
-                            .frame(height: 1)
-                            .id(Self.bottomAnchorId)
+                        )
+                        .id(message.id)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+
+                    if shouldShowStandaloneStreamingBubble, let activeTurn {
+                        StreamingBubbleView(
+                            text: streamingText,
+                            tools: activeTurn.tools
+                        )
+                        .id("streaming-\(activeTurn.turnId)")
+                    }
+
+                    if !queuedMessages.isEmpty {
+                        QueuedMessagesSectionView(
+                            queuedMessages: queuedMessages,
+                            isRunning: activeTurn != nil,
+                            editingQueuedMessageId: editingQueuedMessage?.id,
+                            busyQueuedMessageId: busyQueuedMessageId,
+                            onSendNow: promoteQueuedMessage,
+                            onEdit: beginEditingQueuedMessage,
+                            onCancelEdit: cancelEditingQueuedMessage,
+                            onRemove: removeQueuedMessage
+                        )
+                        .padding(.top, 4)
+                    }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomAnchorId)
                 }
-                .onChange(of: messages.count) { _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: streamingText) { _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: activeTurn?.tools.count ?? 0) { _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: queuedMessages.count) { _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: conversationId) { _ in
-                    clearQueuedEditState(restoreStash: false)
-                    scrollToBottom(proxy, animated: false)
-                }
-                .onAppear {
-                    scrollToBottom(proxy, animated: false)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
             }
-
-            Divider()
-
-            composerBar
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                composerDock
+            }
+            .onChange(of: messages.count) { _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: streamingText) { _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: activeTurn?.tools.count ?? 0) { _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: queuedMessages.count) { _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: conversationId) { _ in
+                clearQueuedEditState(restoreStash: false)
+                scrollToBottom(proxy, animated: false)
+            }
+            .onAppear {
+                scrollToBottom(proxy, animated: false)
+            }
         }
         .navigationTitle(displayTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                modelPickerMenu
-            }
-        }
         .onChange(of: queuedMessages) { updated in
             if let editing = editingQueuedMessage, !updated.contains(where: { $0.id == editing.id }) {
                 clearQueuedEditState(restoreStash: true)
-            }
-        }
-        .fileImporter(
-            isPresented: $isShowingFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                loadSelectedFiles(urls)
             }
         }
         .fileExporter(
@@ -243,16 +226,6 @@ public struct ConversationDetailView: View {
             defaultFilename: exportFilename
         ) { _ in
             exportDocument = nil
-        }
-        .alert("모델 지정", isPresented: $isShowingCustomModelAlert) {
-            TextField("provider/model", text: $customModelDraft)
-            Button("취소", role: .cancel) {}
-            Button("적용") {
-                let model = customModelDraft
-                Task {
-                    await store.setConversationModel(conversationId, model: model)
-                }
-            }
         }
     }
 
@@ -273,235 +246,46 @@ public struct ConversationDetailView: View {
         return "새 대화"
     }
 
-    private var effectiveModelLabel: String {
-        if let model = conversation?.model, !model.isEmpty {
-            return SkyUIFormatters.shortModelName(model)
-        }
-        if let configured = store.daemonStatus?.agent.model, !configured.isEmpty {
-            return SkyUIFormatters.shortModelName(configured)
-        }
-        return "기본 모델"
-    }
-
-    private var modelPickerMenu: some View {
-        Menu {
-            Button {
+    private var composerDock: some View {
+        SkyComposerView(
+            draftText: $draftText,
+            pendingAttachments: $pendingAttachments,
+            editingAttachments: editingQueuedAttachments,
+            isEditingQueuedMessage: isEditingQueuedMessage,
+            isRunning: activeTurn != nil,
+            isDisabled: !store.isConnected,
+            activeModel: conversation?.model,
+            defaultModel: defaultModel,
+            availableModels: availableModels,
+            isFocused: $isComposerFocused,
+            onSelectModel: { model in
                 Task {
-                    await store.setConversationModel(conversationId, model: nil)
+                    await store.setConversationModel(conversationId, model: model)
                 }
-            } label: {
-                if conversation?.model == nil {
-                    Label("기본 모델", systemImage: "checkmark")
-                } else {
-                    Text("기본 모델")
-                }
-            }
-
-            Divider()
-
-            ForEach(modelChoices, id: \.self) { model in
-                Button {
-                    Task {
-                        await store.setConversationModel(conversationId, model: model)
-                    }
-                } label: {
-                    if conversation?.model == model {
-                        Label(model, systemImage: "checkmark")
-                    } else {
-                        Text(model)
-                    }
+            },
+            onSend: { mode in
+                sendCurrentDraft(mode: mode)
+            },
+            onSaveQueuedEdit: { steerAfterSave in
+                saveEditingQueuedMessage(steerAfterSave: steerAfterSave)
+            },
+            onCancelQueuedEdit: {
+                cancelEditingQueuedMessage()
+            },
+            onRemoveEditingAttachment: { attachmentId in
+                editingQueuedAttachments.removeAll(where: { $0.id == attachmentId })
+            },
+            onAbort: {
+                Task {
+                    await store.abortTurn(conversationId: conversationId)
                 }
             }
-
-            Divider()
-
-            Button("직접 입력...") {
-                customModelDraft = conversation?.model ?? ""
-                isShowingCustomModelAlert = true
-            }
-        } label: {
-            Label(effectiveModelLabel, systemImage: "cpu")
-        }
-    }
-
-    private var modelChoices: [String] {
-        var result = availableModels
-        if let configured = store.daemonStatus?.agent.model, !configured.isEmpty, !result.contains(configured) {
-            result.insert(configured, at: 0)
-        }
-        if let current = conversation?.model, !current.isEmpty, !result.contains(current) {
-            result.insert(current, at: 0)
-        }
-        return result
-    }
-
-    private var composerBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if isEditingQueuedMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "pencil")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Text("대기 메시지 편집 중")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("취소") {
-                        cancelEditingQueuedMessage()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 4)
-            }
-
-            if hasAnyAttachments {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(editingQueuedAttachments) { item in
-                            HStack(spacing: 4) {
-                                Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
-                                    .font(.caption)
-                                Text(item.filename)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Button {
-                                    editingQueuedAttachments.removeAll(where: { $0.id == item.id })
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                        }
-
-                        ForEach(pendingAttachments) { item in
-                            HStack(spacing: 4) {
-                                Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
-                                    .font(.caption)
-                                Text(item.filename)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Button {
-                                    pendingAttachments.removeAll(where: { $0.id == item.id })
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                        }
-                    }
-                }
-            }
-
-            HStack(alignment: .bottom, spacing: 8) {
-                Button {
-                    isShowingFileImporter = true
-                } label: {
-                    Image(systemName: "paperclip")
-                }
-                .buttonStyle(.borderless)
-                .disabled(!store.isConnected)
-
-                TextField("메시지", text: $draftText, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isComposerFocused)
-                    .disabled(!store.isConnected)
-
-                composerActionButtons
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-    }
-
-    @ViewBuilder
-    private var composerActionButtons: some View {
-        if isEditingQueuedMessage {
-            HStack(spacing: 6) {
-                Button {
-                    saveEditingQueuedMessage(steerAfterSave: true)
-                } label: {
-                    Image(systemName: "arrow.turn.up.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(Color.secondary.opacity(0.16)))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .accessibilityLabel("수정 후 바로 보내기")
-
-                Button {
-                    saveEditingQueuedMessage(steerAfterSave: false)
-                } label: {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!canSend)
-                .accessibilityLabel("수정 저장")
-            }
-        } else if activeTurn != nil {
-            if canSend {
-                HStack(spacing: 6) {
-                    Button {
-                        sendCurrentDraft(mode: .steer)
-                    } label: {
-                        Image(systemName: "arrow.turn.up.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(Color.secondary.opacity(0.16)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!store.isConnected)
-                    .accessibilityLabel("바로 끼어들기")
-
-                    Button {
-                        sendCurrentDraft(mode: .queue)
-                    } label: {
-                        Image(systemName: "text.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(Color.accentColor))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!store.isConnected)
-                    .accessibilityLabel("대기열에 추가")
-                }
-            } else {
-                Button {
-                    Task {
-                        await store.abortTurn(conversationId: conversationId)
-                    }
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.title3)
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.red)
-                .accessibilityLabel("중단")
-            }
-        } else {
-            Button {
-                sendCurrentDraft(mode: .queue)
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title3)
-            }
-            .buttonStyle(.borderless)
-            .disabled(!canSend)
-            .accessibilityLabel("보내기")
+        )
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background {
+            SkyComposerDockBackdrop()
         }
     }
 
@@ -632,26 +416,6 @@ public struct ConversationDetailView: View {
             }
         } else {
             proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-        }
-    }
-
-    private func loadSelectedFiles(_ urls: [URL]) {
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            guard let data = try? Data(contentsOf: url) else { continue }
-            let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            pendingAttachments.append(
-                PendingAttachmentItem(
-                    filename: url.lastPathComponent,
-                    mimeType: mimeType,
-                    data: data
-                )
-            )
         }
     }
 

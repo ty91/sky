@@ -1,8 +1,6 @@
-import PhotosUI
 import SkyKit
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct MobileSharedAttachmentItem: Identifiable {
     let id = UUID()
@@ -17,62 +15,6 @@ struct MobileAttachmentShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
-struct MobilePhotoPickerToolbarButton: View {
-    @ObservedObject var store: SkyAppStore
-    let conversationId: String
-
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var isUploadingPhotos = false
-
-    var body: some View {
-        Group {
-            if isUploadingPhotos {
-                ProgressView()
-            } else {
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 5,
-                    matching: .images
-                ) {
-                    Image(systemName: "photo")
-                }
-                .disabled(!store.isConnected)
-            }
-        }
-        .onChange(of: selectedPhotoItems) { items in
-            guard !items.isEmpty else { return }
-            selectedPhotoItems = []
-            Task {
-                await sendSelectedPhotos(items)
-            }
-        }
-    }
-
-    private func sendSelectedPhotos(_ items: [PhotosPickerItem]) async {
-        isUploadingPhotos = true
-        defer { isUploadingPhotos = false }
-
-        var attachments: [(filename: String, mimeType: String, data: Data)] = []
-        for (index, item) in items.enumerated() {
-            guard let data = try? await item.loadTransferable(type: Data.self) else {
-                continue
-            }
-            let contentType = item.supportedContentTypes.first ?? .jpeg
-            let fileExtension = contentType.preferredFilenameExtension ?? "jpg"
-            let mimeType = contentType.preferredMIMEType ?? "image/jpeg"
-            let filename = "photo-\(index + 1).\(fileExtension)"
-            attachments.append((filename: filename, mimeType: mimeType, data: data))
-        }
-
-        guard !attachments.isEmpty else { return }
-        await store.sendMessage(
-            conversationId: conversationId,
-            text: "",
-            attachments: attachments
-        )
-    }
 }
 
 func makeTemporaryAttachmentURL(attachment: ConversationAttachment, data: Data) throws -> URL {
@@ -234,11 +176,6 @@ struct MobileSideChatDetailView: View {
             }
 
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                MobilePhotoPickerToolbarButton(
-                    store: store,
-                    conversationId: conversationId
-                )
-
                 if let onOpenQuickSideChat {
                     Button {
                         onOpenQuickSideChat()
@@ -350,34 +287,18 @@ struct MobileSideChatDetailView: View {
     }
 }
 
-private struct MobileDraftAttachment: Identifiable, Sendable {
-    let id = UUID()
-    let filename: String
-    let mimeType: String
-    let data: Data
-}
-
 struct MobileQuickSideChatSheet: View {
     @ObservedObject var store: SkyAppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var createdConversationId: String?
     @State private var draftText: String = ""
     @State private var selectedModel: String? = nil
     @State private var memoryPolicy: MemoryPolicy = .exclude
-    @State private var pendingAttachments: [MobileDraftAttachment] = []
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var isShowingFileImporter = false
-    @State private var isShowingCustomModelAlert = false
-    @State private var customModelDraft = ""
+    @State private var pendingAttachments: [SkyPendingAttachment] = []
     @State private var isSending = false
     @FocusState private var isComposerFocused: Bool
-
-    private static let fallbackModels = [
-        "anthropic/claude-opus-5-5",
-        "anthropic/claude-sonnet-4-5",
-        "openai/gpt-5",
-    ]
 
     private var hostDefaultModel: String? {
         if let model = store.daemonStatus?.agent.model, !model.isEmpty {
@@ -389,25 +310,24 @@ struct MobileQuickSideChatSheet: View {
         return nil
     }
 
-    private var effectiveModelLabel: String {
-        SkyUIFormatters.shortModelName(selectedModel ?? hostDefaultModel)
-    }
-
-    private var modelChoices: [String] {
-        var result = Self.fallbackModels
-        if let configured = hostDefaultModel, !result.contains(configured) {
-            result.insert(configured, at: 0)
-        }
-        if let selectedModel, !selectedModel.isEmpty, !result.contains(selectedModel) {
-            result.insert(selectedModel, at: 0)
-        }
-        return result
-    }
-
     private var canSend: Bool {
         store.isConnected && !isSending && (
             !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
         )
+    }
+
+    private var activePillFill: Color {
+        if colorScheme == .dark {
+            return Color(red: 0.945, green: 0.945, blue: 0.960)
+        }
+        return Color(red: 0.110, green: 0.110, blue: 0.125)
+    }
+
+    private var activePillForeground: Color {
+        if colorScheme == .dark {
+            return Color(red: 0.085, green: 0.085, blue: 0.095)
+        }
+        return Color.white
     }
 
     var body: some View {
@@ -436,185 +356,81 @@ struct MobileQuickSideChatSheet: View {
     }
 
     private var draftComposerView: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Menu {
-                    Button {
-                        selectedModel = nil
-                    } label: {
-                        let defaultLabel = "기본 (\(SkyUIFormatters.shortModelName(hostDefaultModel)))"
-                        if selectedModel == nil {
-                            Label(defaultLabel, systemImage: "checkmark")
-                        } else {
-                            Text(defaultLabel)
-                        }
-                    }
-
-                    Divider()
-
-                    ForEach(modelChoices, id: \.self) { model in
+        Color(uiColor: .systemBackground)
+            .ignoresSafeArea()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
                         Button {
-                            selectedModel = model
+                            memoryPolicy = memoryPolicy == .exclude ? .include : .exclude
                         } label: {
-                            if selectedModel == model {
-                                Label(model, systemImage: "checkmark")
-                            } else {
-                                Text(model)
+                            let included = memoryPolicy == .include
+                            HStack(spacing: 5) {
+                                Image(systemName: included ? "brain" : "brain.head.profile")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Text(included ? "기억 포함" : "기억 제외")
+                                    .font(.system(size: 12.5, weight: .medium))
                             }
+                            .foregroundStyle(included ? activePillForeground : .secondary)
+                            .padding(.horizontal, 11)
+                            .frame(height: 30)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(included ? activePillFill : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        included ? Color.clear : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                                        lineWidth: 0.5
+                                    )
+                            )
                         }
-                    }
-
-                    Divider()
-
-                    Button("직접 입력...") {
-                        customModelDraft = selectedModel ?? ""
-                        isShowingCustomModelAlert = true
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "cpu")
-                        Text(effectiveModelLabel)
-                            .lineLimit(1)
-                    }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    memoryPolicy = memoryPolicy == .exclude ? .include : .exclude
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: memoryPolicy == .include ? "brain" : "brain.head.profile")
-                        Text(memoryPolicy == .include ? "기억 포함" : "기억 제외")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(memoryPolicy == .include ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-
-            Spacer()
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                if !pendingAttachments.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(pendingAttachments) { item in
-                                HStack(spacing: 4) {
-                                    Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
-                                        .font(.caption)
-                                    Text(item.filename)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                    Button {
-                                        pendingAttachments.removeAll(where: { $0.id == item.id })
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                            }
-                        }
-                    }
-                }
-
-                HStack(alignment: .bottom, spacing: 8) {
-                    Button {
-                        isShowingFileImporter = true
-                    } label: {
-                        Image(systemName: "paperclip")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(isSending)
-
-                    PhotosPicker(
-                        selection: $selectedPhotoItems,
-                        maxSelectionCount: 5,
-                        matching: .images
-                    ) {
-                        Image(systemName: "photo")
-                    }
-                    .disabled(isSending)
-
-                    TextField("메시지", text: $draftText, axis: .vertical)
-                        .lineLimit(1...6)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($isComposerFocused)
+                        .buttonStyle(.plain)
                         .disabled(isSending)
 
-                    if isSending {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Button {
+                        Spacer()
+                    }
+                    .padding(.horizontal, 4)
+
+                    SkyComposerView(
+                        draftText: $draftText,
+                        pendingAttachments: $pendingAttachments,
+                        isSending: isSending,
+                        isDisabled: !store.isConnected,
+                        activeModel: selectedModel,
+                        defaultModel: hostDefaultModel,
+                        isFocused: $isComposerFocused,
+                        onSelectModel: { model in
+                            selectedModel = model
+                        },
+                        onSend: { _ in
                             Task {
                                 await sendFirstMessage()
                             }
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.title3)
                         }
-                        .buttonStyle(.borderless)
-                        .disabled(!canSend)
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+                .background {
+                    SkyComposerDockBackdrop()
+                }
+            }
+            .navigationTitle("새 사이드챗")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("취소") {
+                        dismiss()
                     }
+                    .disabled(isSending)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-        }
-        .navigationTitle("새 사이드챗")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button("취소") {
-                    dismiss()
-                }
-                .disabled(isSending)
+            .onAppear {
+                isComposerFocused = true
             }
-        }
-        .onAppear {
-            isComposerFocused = true
-        }
-        .onChange(of: selectedPhotoItems) { items in
-            guard !items.isEmpty else { return }
-            selectedPhotoItems = []
-            Task {
-                await appendPhotos(items)
-            }
-        }
-        .fileImporter(
-            isPresented: $isShowingFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                loadSelectedFiles(urls)
-            }
-        }
-        .alert("모델 지정", isPresented: $isShowingCustomModelAlert) {
-            TextField("provider/model", text: $customModelDraft)
-            Button("취소", role: .cancel) {}
-            Button("적용") {
-                let trimmed = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                selectedModel = trimmed.isEmpty ? nil : trimmed
-            }
-        }
     }
 
     private func sendFirstMessage() async {
@@ -640,40 +456,5 @@ struct MobileQuickSideChatSheet: View {
             text: text,
             attachments: attachments.map { ($0.filename, $0.mimeType, $0.data) }
         )
-    }
-
-    private func appendPhotos(_ items: [PhotosPickerItem]) async {
-        for (index, item) in items.enumerated() {
-            guard let data = try? await item.loadTransferable(type: Data.self) else {
-                continue
-            }
-            let contentType = item.supportedContentTypes.first ?? .jpeg
-            let fileExtension = contentType.preferredFilenameExtension ?? "jpg"
-            let mimeType = contentType.preferredMIMEType ?? "image/jpeg"
-            let filename = "photo-\(pendingAttachments.count + index + 1).\(fileExtension)"
-            pendingAttachments.append(
-                MobileDraftAttachment(filename: filename, mimeType: mimeType, data: data)
-            )
-        }
-    }
-
-    private func loadSelectedFiles(_ urls: [URL]) {
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            guard let data = try? Data(contentsOf: url) else { continue }
-            let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            pendingAttachments.append(
-                MobileDraftAttachment(
-                    filename: url.lastPathComponent,
-                    mimeType: mimeType,
-                    data: data
-                )
-            )
-        }
     }
 }
