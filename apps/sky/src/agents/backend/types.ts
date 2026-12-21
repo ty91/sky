@@ -1,5 +1,7 @@
 import type { ConversationLink } from '../../conversation/types.js';
+import type { SkyHome } from '../../sky-home.js';
 import type { AgentConfig } from '../types.js';
+import type { ClaudeQueryDiagnostics } from './claude-observability.js';
 import type { ZodRawShape } from 'zod';
 
 export type AgentTurnUsage = {
@@ -33,12 +35,22 @@ export type CreateAgentSessionOptions = {
   resume?: { sessionId: string; resumeRef?: string; systemPrompt?: string };
 };
 
-export type AgentBackend = 'pi' | 'claude-agent-sdk';
+export const AGENT_BACKENDS = ['pi', 'claude-agent-sdk'] as const;
+
+export type AgentBackend = (typeof AGENT_BACKENDS)[number];
+
+export type BackendRuntimeContext = {
+  skyHome?: SkyHome;
+  claudeCodeOauthToken?: string;
+  claudeDiagnostics?: ClaudeQueryDiagnostics;
+  env?: NodeJS.ProcessEnv;
+};
 
 export type AgentSessionFactory = ((
   options: CreateAgentSessionOptions,
 ) => Promise<AgentSession>) & {
   readonly backend: AgentBackend;
+  readonly close?: () => Promise<void>;
 };
 
 export type AgentToolResult = {

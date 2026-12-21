@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
 import type { Configuration } from '../configuration.js';
-import type { AgentSession } from '../agents/backend/types.js';
+import type { AgentSession, AgentSessionFactory } from '../agents/backend/types.js';
 import type { RuntimeController } from '../runtime/controller.js';
 import type { SkyHome } from '../sky-home.js';
 import { ControlError } from './control.js';
@@ -92,6 +92,7 @@ export function createTccValidation(options: {
       const evidence: unknown[] = [];
       let evidenceBytes = 0;
       let truncated = false;
+      let factory: AgentSessionFactory | undefined;
       let session: AgentSession | undefined;
       let backend: string | null = null;
       let model: string | null = null;
@@ -143,7 +144,7 @@ export function createTccValidation(options: {
           evidence.push({ at: new Date().toISOString(), event: JSON.parse(serialized) });
         };
         const createBackend = options.createBackend ?? createObservedValidationBackend;
-        const factory = createBackend(settings, record);
+        factory = createBackend(settings, record);
         const tools = request.route === 'bash' ? ['Bash'] : [request.operation === 'read' ? 'Read' : 'Write'];
         session = await factory({
           conversation: { id: `tcc-validation:${id}`, links: [] },
@@ -183,6 +184,7 @@ export function createTccValidation(options: {
       } finally {
         removeAbort?.();
         session?.dispose();
+        await factory?.close?.();
       }
       return {
         schemaVersion: 1,

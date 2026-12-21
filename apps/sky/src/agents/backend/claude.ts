@@ -18,6 +18,7 @@ import {
   startClaudeQueryAttempt,
   type ClaudeQueryDiagnostics,
 } from './claude-observability.js';
+import { summarizeToolInput } from './tool-summary.js';
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -30,8 +31,6 @@ import type {
 
 const CLAUDE_MCP_SERVER_NAME = 'sky';
 const CLAUDE_MODEL_PROVIDER = 'anthropic';
-const TOOL_SUMMARY_MAX_LENGTH = 80;
-const TOOL_SUMMARY_KEYS = ['command', 'file_path', 'pattern', 'query', 'path', 'url', 'title', 'prompt'] as const;
 
 const SUPPORTED_CLAUDE_BUILTIN_TOOLS = new Set([
   'Bash',
@@ -83,25 +82,6 @@ type ExtractedToolResult = {
   toolCallId: string;
   isError: boolean;
 };
-
-function summarizeToolInput(input: unknown): string | undefined {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    return undefined;
-  }
-  const record = input as Record<string, unknown>;
-  for (const key of TOOL_SUMMARY_KEYS) {
-    const value = record[key];
-    if (typeof value === 'string') {
-      const collapsed = value.replace(/\s+/g, ' ').trim();
-      if (collapsed.length > 0) {
-        return collapsed.length > TOOL_SUMMARY_MAX_LENGTH
-          ? collapsed.slice(0, TOOL_SUMMARY_MAX_LENGTH)
-          : collapsed;
-      }
-    }
-  }
-  return undefined;
-}
 
 function resolveSystemPrompt(agent: AgentConfig): string {
   return agent.systemPromptLoader ? agent.systemPromptLoader() : agent.systemPrompt;

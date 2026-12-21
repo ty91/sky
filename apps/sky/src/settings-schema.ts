@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AGENT_BACKENDS } from './agents/backend/types.js';
 import { AGENT_EFFORT_LEVELS } from './agents/effort.js';
 import { createSkyHome } from './sky-home.js';
 
@@ -10,7 +11,7 @@ function createSettingsSchema(defaultWorkspace: string) {
   return z
     .object({
       model: z.string().min(1),
-      agentBackend: z.enum(['pi', 'claude-agent-sdk']).default('pi'),
+      agentBackend: z.enum(AGENT_BACKENDS).default('pi'),
       claudeAgentSdk: claudeAgentSdkSettingsSchema.optional(),
       effort: z.enum(AGENT_EFFORT_LEVELS).optional(),
       workspace: z.string().default(defaultWorkspace),

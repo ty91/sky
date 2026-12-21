@@ -1,3 +1,4 @@
+import type { AgentBackend } from '../agents/backend/types.js';
 import type { RuntimeKind } from '../runtime-identity.js';
 
 export type RuntimeState =
@@ -34,7 +35,7 @@ export type DaemonStatus = {
   };
   productVersion: string;
   agent: {
-    backend: 'pi' | 'claude-agent-sdk' | null;
+    backend: AgentBackend | null;
     model: string | null;
   };
   host?: HostGatewayStatus;

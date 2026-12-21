@@ -3,6 +3,8 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import path from 'node:path';
 import { z } from 'zod';
+import { getBackendDescriptor, isAgentBackend } from '../agents/backend/registry.js';
+import { AGENT_BACKENDS } from '../agents/backend/types.js';
 import { AGENT_EFFORT_LEVELS } from '../agents/effort.js';
 import {
   SECRET_NAMES,
@@ -30,8 +32,8 @@ import {
 
 const stdinSchema = z
   .object({
-    agentBackend: z.enum(['pi', 'claude-agent-sdk']).optional(),
-    backend: z.enum(['pi', 'claude-agent-sdk']).optional(),
+    agentBackend: z.enum(AGENT_BACKENDS).optional(),
+    backend: z.enum(AGENT_BACKENDS).optional(),
     model: z.string().min(1).optional(),
     effort: z.enum(AGENT_EFFORT_LEVELS).nullable().optional(),
     workspace: z.string().min(1).optional(),
@@ -163,6 +165,12 @@ async function secretChoice(
   throw new InitError('invalid_input', `Unknown action for ${name}.`);
 }
 
+function formatBackendChoices(): string {
+  return AGENT_BACKENDS.length === 2
+    ? `${AGENT_BACKENDS[0]} or ${AGENT_BACKENDS[1]}`
+    : AGENT_BACKENDS.join(', ');
+}
+
 async function interactiveInput(current: ControlConfiguration): Promise<InitInput> {
   if (!stdin.isTTY || !stdout.isTTY) {
     throw new InitError(
@@ -170,9 +178,10 @@ async function interactiveInput(current: ControlConfiguration): Promise<InitInpu
       'Interactive initialization requires a TTY. Use --from-stdin for automation.',
     );
   }
-  const agentBackend = await question('Agent backend (pi or claude-agent-sdk)', current.settings.agentBackend);
-  if (agentBackend !== 'pi' && agentBackend !== 'claude-agent-sdk') {
-    throw new InitError('invalid_input', 'Agent backend must be pi or claude-agent-sdk.');
+  const backendChoices = formatBackendChoices();
+  const agentBackend = await question(`Agent backend (${backendChoices})`, current.settings.agentBackend);
+  if (!isAgentBackend(agentBackend)) {
+    throw new InitError('invalid_input', `Agent backend must be ${backendChoices}.`);
   }
   const model = await question('Model (provider/model)', current.settings.model ?? undefined);
   const effortAnswer = await question(
@@ -185,9 +194,9 @@ async function interactiveInput(current: ControlConfiguration): Promise<InitInpu
   }
   const workspace = await question('Workspace', current.settings.workspace);
   const secretChanges: Partial<Record<SecretName, string | null>> = {};
+  const requiredSecrets = new Set(getBackendDescriptor(agentBackend).requiredSecrets);
   for (const name of SECRET_NAMES) {
-    const required =
-      name === 'claudeAgentSdk.oauthToken' && agentBackend === 'claude-agent-sdk';
+    const required = requiredSecrets.has(name);
     const change = await secretChoice(name, current.secrets[name].configured, required);
     if (change !== undefined) secretChanges[name] = change;
   }
@@ -233,17 +242,10 @@ function changedSettings(current: PublicSettings, desired: PublicSettings): Sett
 }
 
 function validateInput(input: InitInput, current: ControlConfiguration): void {
-  if (!input.settings.model || !/^[^/\s]+\/[^/\s]+$/.test(input.settings.model)) {
-    throw new InitError('invalid_input', 'model must use the provider/model form.');
-  }
-  if (
-    input.settings.agentBackend === 'claude-agent-sdk' &&
-    !input.settings.model.startsWith('anthropic/')
-  ) {
-    throw new InitError(
-      'invalid_input',
-      'Claude Agent SDK models must use the anthropic/<model> form.',
-    );
+  const descriptor = getBackendDescriptor(input.settings.agentBackend);
+  const modelValidation = descriptor.validateModel(input.settings.model ?? '');
+  if (!modelValidation.ok) {
+    throw new InitError('invalid_input', modelValidation.message);
   }
   if (!path.isAbsolute(input.settings.workspace) || input.settings.workspace.includes('\0')) {
     throw new InitError('invalid_input', 'workspace must be an absolute path.');
@@ -262,8 +264,9 @@ function validateInput(input: InitInput, current: ControlConfiguration): void {
     if (change === null) return current.secrets[name].source === 'environment';
     return current.secrets[name].configured;
   };
+  const requiredSecrets = new Set(descriptor.requiredSecrets);
   const missing = SECRET_NAMES.filter((name) => {
-    if (name !== 'claudeAgentSdk.oauthToken' || input.settings.agentBackend !== 'claude-agent-sdk') {
+    if (!requiredSecrets.has(name)) {
       return false;
     }
     return !configuredAfterChanges(name);

@@ -130,10 +130,14 @@ export async function startBotRuntime(
   console.log(`[startup] model: ${settings.model}`);
   console.log(`[startup] agent backend: ${settings.agentBackend}`);
   console.log(`[startup] workspace: ${settings.workspace}`);
-  const createSession = runtimeOptions.createSession ?? resolveAgentSessionFactory(settings.agentBackend, {
-    claudeCodeOauthToken: settings.claudeAgentSdk?.oauthToken,
-    claudeDiagnostics: runtimeOptions.claudeDiagnostics,
-  });
+  const ownsSessionFactory = runtimeOptions.createSession === undefined;
+  const createSession =
+    runtimeOptions.createSession ??
+    resolveAgentSessionFactory(settings.agentBackend, {
+      skyHome,
+      claudeCodeOauthToken: settings.claudeAgentSdk?.oauthToken,
+      claudeDiagnostics: runtimeOptions.claudeDiagnostics,
+    });
 
   const scheduledJobStore = sharedScheduledJobStore ?? openScheduledJobStore(skyHome);
   let scheduledJobScheduler: ScheduledJobScheduler | undefined;
@@ -329,11 +333,17 @@ export async function startBotRuntime(
     close() {
       closePromise ??= (async () => {
         const schedulerStopped = scheduledJobScheduler?.stop();
-        await backgroundTaskRunner?.closeAll();
-        await conversationManager.closeAll();
-        await schedulerStopped;
-        conversationStore.close();
-        if (!sharedScheduledJobStore) scheduledJobStore.close();
+        try {
+          await backgroundTaskRunner?.closeAll();
+          await conversationManager.closeAll();
+          await schedulerStopped;
+          if (ownsSessionFactory) {
+            await createSession.close?.();
+          }
+        } finally {
+          conversationStore.close();
+          if (!sharedScheduledJobStore) scheduledJobStore.close();
+        }
       })();
       return closePromise;
     },

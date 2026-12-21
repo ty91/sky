@@ -339,66 +339,74 @@ async function credentialChecks(
   const model = settings.model ?? '';
   const slash = model.indexOf('/');
   const modelShapeValid = slash > 0 && slash < model.length - 1;
-  if (settings.agentBackend === 'claude-agent-sdk') {
-    const modelValid = modelShapeValid && model.startsWith('anthropic/');
-    const source = configuration.public.secrets['claudeAgentSdk.oauthToken'].source;
-    const valid = modelValid && source !== null;
-    return [
-      check(
-        'configuration.backend',
-        valid ? 'pass' : 'fail',
-        valid
-          ? `Claude Agent SDK backend, model, and ${source} credential are configured.`
-          : 'Claude Agent SDK backend configuration is incomplete or invalid.',
-        modelValid ? null : 'Claude Agent SDK models must use the anthropic/<model> form.',
-        valid ? null : 'Configure an Anthropic model and Claude OAuth credential.',
-      ),
-    ];
-  }
-  if (!modelShapeValid) {
-    return [
-      check(
-        'configuration.backend',
-        'fail',
-        'Pi model name is invalid.',
-        null,
-        'Use a provider/model model name.',
-      ),
-    ];
-  }
-  try {
-    const inspection = await inspectPiBackend(settings, homeDir);
-    const valid =
-      inspection.modelFound &&
-      inspection.credentialConfigured &&
-      inspection.effortCompatible;
-    return [
-      check(
-        'configuration.backend',
-        valid ? 'pass' : 'fail',
-        valid
-          ? `Pi backend, model, and ${inspection.credentialSource ?? 'local'} credential are configured.`
-          : 'Pi backend configuration is incomplete or invalid.',
-        !inspection.modelFound
-          ? 'The model is not present in the local Pi model registry.'
-          : !inspection.credentialConfigured
-            ? 'No local credential is configured for the selected provider.'
-            : !inspection.effortCompatible
-              ? 'The selected model does not support the configured effort level.'
-              : null,
-        valid ? null : 'Configure a locally available model and provider credential.',
-      ),
-    ];
-  } catch {
-    return [
-      check(
-        'configuration.backend',
-        'fail',
-        'The local Pi model configuration could not be inspected.',
-        'Raw model and credential errors are intentionally omitted.',
-        'Repair the local Pi model registry or credential store.',
-      ),
-    ];
+  switch (settings.agentBackend) {
+    case 'claude-agent-sdk': {
+      const modelValid = modelShapeValid && model.startsWith('anthropic/');
+      const source = configuration.public.secrets['claudeAgentSdk.oauthToken'].source;
+      const valid = modelValid && source !== null;
+      return [
+        check(
+          'configuration.backend',
+          valid ? 'pass' : 'fail',
+          valid
+            ? `Claude Agent SDK backend, model, and ${source} credential are configured.`
+            : 'Claude Agent SDK backend configuration is incomplete or invalid.',
+          modelValid ? null : 'Claude Agent SDK models must use the anthropic/<model> form.',
+          valid ? null : 'Configure an Anthropic model and Claude OAuth credential.',
+        ),
+      ];
+    }
+    case 'pi': {
+      if (!modelShapeValid) {
+        return [
+          check(
+            'configuration.backend',
+            'fail',
+            'Pi model name is invalid.',
+            null,
+            'Use a provider/model model name.',
+          ),
+        ];
+      }
+      try {
+        const inspection = await inspectPiBackend(settings, homeDir);
+        const valid =
+          inspection.modelFound &&
+          inspection.credentialConfigured &&
+          inspection.effortCompatible;
+        return [
+          check(
+            'configuration.backend',
+            valid ? 'pass' : 'fail',
+            valid
+              ? `Pi backend, model, and ${inspection.credentialSource ?? 'local'} credential are configured.`
+              : 'Pi backend configuration is incomplete or invalid.',
+            !inspection.modelFound
+              ? 'The model is not present in the local Pi model registry.'
+              : !inspection.credentialConfigured
+                ? 'No local credential is configured for the selected provider.'
+                : !inspection.effortCompatible
+                  ? 'The selected model does not support the configured effort level.'
+                  : null,
+            valid ? null : 'Configure a locally available model and provider credential.',
+          ),
+        ];
+      } catch {
+        return [
+          check(
+            'configuration.backend',
+            'fail',
+            'The local Pi model configuration could not be inspected.',
+            'Raw model and credential errors are intentionally omitted.',
+            'Repair the local Pi model registry or credential store.',
+          ),
+        ];
+      }
+    }
+    default: {
+      const exhaustive: never = settings.agentBackend;
+      throw new Error(`Unsupported agent backend: ${String(exhaustive)}`);
+    }
   }
 }
 

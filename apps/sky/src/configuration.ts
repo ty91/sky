@@ -11,6 +11,8 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { getBackendDescriptor } from './agents/backend/registry.js';
+import { AGENT_BACKENDS, type AgentBackend } from './agents/backend/types.js';
 import { AGENT_EFFORT_LEVELS } from './agents/effort.js';
 import { parseSettings, type Settings } from './settings-schema.js';
 import {
@@ -27,7 +29,7 @@ const LEGACY_IGNORED_SECRET_NAMES = new Set(['slack.botToken', 'slack.appToken']
 export type SecretName = (typeof SECRET_NAMES)[number];
 
 export type PublicSettings = {
-  agentBackend: 'pi' | 'claude-agent-sdk';
+  agentBackend: AgentBackend;
   model: string | null;
   effort: (typeof AGENT_EFFORT_LEVELS)[number] | null;
   workspace: string;
@@ -90,7 +92,7 @@ const settingsDocumentSchema = z
   .object({
     schemaVersion: z.literal(1),
     revision: z.number().int().nonnegative(),
-    agentBackend: z.enum(['pi', 'claude-agent-sdk']),
+    agentBackend: z.enum(AGENT_BACKENDS),
     model: z.string().min(1),
     effort: z.enum(AGENT_EFFORT_LEVELS).optional(),
     workspace: z.string().min(1),
@@ -529,8 +531,9 @@ export function createConfiguration(
     ) as Record<SecretName, SecretMetadata>;
     const complete =
       settings !== undefined &&
-      (settings.agentBackend !== 'claude-agent-sdk' ||
-        metadata['claudeAgentSdk.oauthToken'].configured);
+      getBackendDescriptor(settings.agentBackend).requiredSecrets.every(
+        (secretName) => isSecretName(secretName) && metadata[secretName].configured,
+      );
     const runtimeSettings = settings
       ? settingsFromDocument(settings, secrets)
       : ({
@@ -569,10 +572,10 @@ export function createConfiguration(
       if (!settings) throw new ConfigurationError('settings_missing', 'Settings are missing.');
       const resolved = settingsFromDocument(settings, secrets);
       const metadata = inspect().public.secrets;
-      if (
-        settings.agentBackend === 'claude-agent-sdk' &&
-        !metadata['claudeAgentSdk.oauthToken'].configured
-      ) {
+      const missingSecret = getBackendDescriptor(settings.agentBackend).requiredSecrets.some(
+        (secretName) => !isSecretName(secretName) || !metadata[secretName].configured,
+      );
+      if (missingSecret) {
         throw new ConfigurationError(
           'secret_missing',
           'A required secret is missing.',
@@ -624,9 +627,7 @@ export function createConfiguration(
       const parsed = settingsDocumentSchema.safeParse(candidate);
       if (
         !parsed.success ||
-        !/^[^/\s]+\/[^/\s]+$/.test(parsed.data.model) ||
-        (parsed.data.agentBackend === 'claude-agent-sdk' &&
-          !parsed.data.model.startsWith('anthropic/')) ||
+        !getBackendDescriptor(parsed.data.agentBackend).validateModel(parsed.data.model).ok ||
         !path.isAbsolute(parsed.data.workspace) ||
         parsed.data.workspace.includes('\0')
       ) {

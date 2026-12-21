@@ -27,9 +27,11 @@ export function createMaintenanceOperationRunner(
   return async (request, context) => {
     const settings = configuration.resolveRuntime().settings;
     logger.protect([settings.claudeAgentSdk?.oauthToken ?? '']);
+    const ownsSessionFactory = options.createSession === undefined;
     const createSession =
       options.createSession ??
       resolveAgentSessionFactory(settings.agentBackend, {
+        skyHome,
         claudeCodeOauthToken: settings.claudeAgentSdk?.oauthToken,
         claudeDiagnostics: options.claudeDiagnostics,
       });
@@ -94,10 +96,16 @@ export function createMaintenanceOperationRunner(
         dailyFile: dreamDailyFilePath(settings.workspace, result.targetDate),
       };
     } finally {
-      await closing;
-      await conversationManager.closeAll();
-      ownedStore?.close();
-      context.signal.removeEventListener('abort', abort);
+      try {
+        await closing;
+        await conversationManager.closeAll();
+        if (ownsSessionFactory) {
+          await createSession.close?.();
+        }
+      } finally {
+        ownedStore?.close();
+        context.signal.removeEventListener('abort', abort);
+      }
     }
   };
 }

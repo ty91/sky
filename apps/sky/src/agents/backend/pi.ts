@@ -9,6 +9,7 @@ import {
 import path from 'node:path';
 import { z } from 'zod';
 import type { AgentConfig } from '../types.js';
+import { summarizeToolInput } from './tool-summary.js';
 import type {
   AgentSession,
   AgentSessionFactory,
@@ -16,9 +17,6 @@ import type {
   AgentTurnUsage,
   CreateAgentSessionOptions,
 } from './types.js';
-
-const TOOL_SUMMARY_MAX_LENGTH = 80;
-const TOOL_SUMMARY_KEYS = ['command', 'file_path', 'pattern', 'query', 'path', 'url', 'title', 'prompt'] as const;
 
 type PiSession = Awaited<ReturnType<typeof piCreateAgentSession>>['session'];
 type PiModelRuntimeInstance = Awaited<ReturnType<typeof PiModelRuntime.create>>;
@@ -63,25 +61,6 @@ const DEFAULT_PI_BACKEND_DEPS: PiBackendDeps = {
   ModelRuntime: PiModelRuntime,
   SessionManager: PiSessionManager,
 };
-
-function summarizeToolArgs(args: unknown): string | undefined {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) {
-    return undefined;
-  }
-  const record = args as Record<string, unknown>;
-  for (const key of TOOL_SUMMARY_KEYS) {
-    const value = record[key];
-    if (typeof value === 'string') {
-      const collapsed = value.replace(/\s+/g, ' ').trim();
-      if (collapsed.length > 0) {
-        return collapsed.length > TOOL_SUMMARY_MAX_LENGTH
-          ? collapsed.slice(0, TOOL_SUMMARY_MAX_LENGTH)
-          : collapsed;
-      }
-    }
-  }
-  return undefined;
-}
 
 function resolveModel(modelRuntime: PiModelRuntimeInstance, modelName: string) {
   const slash = modelName.indexOf('/');
@@ -261,7 +240,7 @@ function toAgentSession(session: PiSession): AgentSession {
           typeof event.toolCallId === 'string' &&
           typeof event.toolName === 'string'
         ) {
-          const summary = summarizeToolArgs(event.args);
+          const summary = summarizeToolInput(event.args);
           listener({
             type: 'tool_start',
             toolCallId: event.toolCallId,

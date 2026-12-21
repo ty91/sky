@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
+import type { AgentBackend } from '../agents/backend/types.js';
 import {
   startBotRuntime,
   type BotRuntime,
@@ -186,7 +187,7 @@ export type Skyd = {
 
 type MutableStatus = {
   runtimeState: RuntimeState;
-  backend: 'pi' | 'claude-agent-sdk' | null;
+  backend: AgentBackend | null;
   model: string | null;
   host: HostGatewayStatus;
   recentErrors: Array<{ code: string; at: string }>;

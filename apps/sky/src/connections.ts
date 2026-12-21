@@ -351,105 +351,112 @@ export function createConnections(
 
   const checkAgent = async (checkedAt: string): Promise<ConnectionCheck> => {
     const settings = configuration.inspect().public.settings;
-    if (settings.agentBackend === 'pi') {
-      try {
-        const inspection = await inspectPiBackend(settings, options.homeDir);
-        const details: ConnectionCheck['details'] = {
-          backend: {
-            name: 'pi',
-            provider: inspection.provider,
-            model: inspection.model,
-            effort: settings.effort,
-            credentialSource: inspection.credentialSource,
-          },
-        };
-        if (!inspection.modelFound) {
+    switch (settings.agentBackend) {
+      case 'pi': {
+        try {
+          const inspection = await inspectPiBackend(settings, options.homeDir);
+          const details: ConnectionCheck['details'] = {
+            backend: {
+              name: 'pi',
+              provider: inspection.provider,
+              model: inspection.model,
+              effort: settings.effort,
+              credentialSource: inspection.credentialSource,
+            },
+          };
+          if (!inspection.modelFound) {
+            return checkResult(
+              'agent',
+              'model_not_found',
+              checkedAt,
+              'The selected model is not present in the local Pi registry.',
+              details,
+            );
+          }
+          if (!inspection.credentialConfigured) {
+            return checkResult(
+              'agent',
+              'credential_missing',
+              checkedAt,
+              'No provider credential is configured for the selected Pi model.',
+              details,
+            );
+          }
+          if (!inspection.effortCompatible) {
+            return checkResult(
+              'agent',
+              'effort_unsupported',
+              checkedAt,
+              'The selected Pi model does not support the configured effort level.',
+              details,
+            );
+          }
           return checkResult(
             'agent',
-            'model_not_found',
+            'ok',
             checkedAt,
-            'The selected model is not present in the local Pi registry.',
+            'The Pi model, provider credential, and effort are compatible.',
             details,
           );
-        }
-        if (!inspection.credentialConfigured) {
+        } catch {
           return checkResult(
             'agent',
-            'credential_missing',
+            'invalid_configuration',
             checkedAt,
-            'No provider credential is configured for the selected Pi model.',
-            details,
+            'The local Pi model configuration could not be inspected.',
           );
         }
-        if (!inspection.effortCompatible) {
-          return checkResult(
-            'agent',
-            'effort_unsupported',
-            checkedAt,
-            'The selected Pi model does not support the configured effort level.',
-            details,
-          );
-        }
-        return checkResult(
-          'agent',
-          'ok',
-          checkedAt,
-          'The Pi model, provider credential, and effort are compatible.',
-          details,
-        );
-      } catch {
-        return checkResult(
-          'agent',
-          'invalid_configuration',
-          checkedAt,
-          'The local Pi model configuration could not be inspected.',
-        );
       }
-    }
-
-    const credential = configuration.resolveSecret('claudeAgentSdk.oauthToken');
-    if (credential.value === undefined) return notConfigured('agent', checkedAt);
-    if (!settings.model?.startsWith('anthropic/')) {
-      return checkResult(
-        'agent',
-        'invalid_configuration',
-        checkedAt,
-        'Claude Agent SDK requires an anthropic/model selection.',
-      );
-    }
-    try {
-      const account = await withTimeout(
-        accountInfo({
-          token: credential.value,
-          workspace: settings.workspace,
-          timeoutMs,
-        }),
-        timeoutMs,
-      );
-      return checkResult(
-        'agent',
-        'ok',
-        checkedAt,
-        'Claude Agent SDK authentication is valid.',
-        {
-          account: {
-            email: externalString(account.email, credential.value),
-            organization: externalString(account.organization, credential.value),
-            subscriptionType: externalString(account.subscriptionType, credential.value),
-            tokenSource: externalString(account.tokenSource, credential.value),
-            apiProvider: account.apiProvider ?? null,
-          },
-          backend: {
-            name: 'claude-agent-sdk',
-            provider: 'anthropic',
-            model: settings.model,
-            effort: settings.effort,
-            credentialSource: credential.source,
-          },
-        },
-      );
-    } catch (error) {
-      return failureResult('agent', error, checkedAt);
+      case 'claude-agent-sdk': {
+        const credential = configuration.resolveSecret('claudeAgentSdk.oauthToken');
+        if (credential.value === undefined) return notConfigured('agent', checkedAt);
+        if (!settings.model?.startsWith('anthropic/')) {
+          return checkResult(
+            'agent',
+            'invalid_configuration',
+            checkedAt,
+            'Claude Agent SDK requires an anthropic/model selection.',
+          );
+        }
+        try {
+          const account = await withTimeout(
+            accountInfo({
+              token: credential.value,
+              workspace: settings.workspace,
+              timeoutMs,
+            }),
+            timeoutMs,
+          );
+          return checkResult(
+            'agent',
+            'ok',
+            checkedAt,
+            'Claude Agent SDK authentication is valid.',
+            {
+              account: {
+                email: externalString(account.email, credential.value),
+                organization: externalString(account.organization, credential.value),
+                subscriptionType: externalString(account.subscriptionType, credential.value),
+                tokenSource: externalString(account.tokenSource, credential.value),
+                apiProvider: account.apiProvider ?? null,
+              },
+              backend: {
+                name: 'claude-agent-sdk',
+                provider: 'anthropic',
+                model: settings.model,
+                effort: settings.effort,
+                credentialSource: credential.source,
+              },
+            },
+          );
+        } catch (error) {
+          return failureResult('agent', error, checkedAt);
+        }
+      }
+      default: {
+        const exhaustive: never = settings.agentBackend;
+        throw new Error(`Unsupported agent backend: ${String(exhaustive)}`);
+      }
     }
   };
 
