@@ -13,14 +13,14 @@ struct MobileMemoryView: View {
         Group {
             if let overview {
                 List {
-                    Section("현재 작업 (L2)") {
+                    Section("작업 기억 (L2)") {
                         memoryDocumentLink(
                             title: "_working.md",
                             snapshot: overview.workingState
                         )
                     }
 
-                    Section("코어 기억") {
+                    Section("핵심 기억") {
                         memoryDocumentLink(
                             title: "MEMORY.md",
                             snapshot: overview.coreMemory
@@ -203,6 +203,7 @@ struct MobileMemoryDocumentView: View {
 
     @State private var document: MemoryDocumentSnapshot?
     @State private var isLoading = false
+    @State private var copied = false
 
     private var activeDocument: MemoryDocumentSnapshot? {
         document ?? initialSnapshot
@@ -229,10 +230,8 @@ struct MobileMemoryDocumentView: View {
 
                         Divider()
 
-                        Text(content)
-                            .font(.system(.callout, design: .monospaced))
+                        SkyMarkdownView(source: content, copyText: content)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
                     }
                     .padding(16)
                 }
@@ -246,7 +245,20 @@ struct MobileMemoryDocumentView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if let content = activeDocument?.content, !content.isEmpty {
+                    Button {
+                        SkyUIFormatters.copyToClipboard(content)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.4))
+                            copied = false
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    }
+                }
+
                 Button {
                     Task {
                         await loadDocument()

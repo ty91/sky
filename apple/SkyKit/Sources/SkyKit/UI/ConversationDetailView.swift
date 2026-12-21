@@ -33,6 +33,11 @@ public struct ConversationDetailView: View {
 
     @State private var draftText: String = ""
     @State private var pendingAttachments: [PendingAttachmentItem] = []
+    @State private var editingQueuedMessage: QueuedMessage?
+    @State private var editingQueuedAttachments: [ConversationAttachment] = []
+    @State private var stashedDraftText: String = ""
+    @State private var stashedPendingAttachments: [PendingAttachmentItem] = []
+    @State private var busyQueuedMessageId: String?
     @State private var isShowingFileImporter = false
     @State private var isShowingCustomModelAlert = false
     @State private var customModelDraft = ""
@@ -40,6 +45,7 @@ public struct ConversationDetailView: View {
     @State private var exportFilename: String = "attachment"
     @State private var isShowingExporter = false
     @State private var downloadingAttachmentId: String?
+    @FocusState private var isComposerFocused: Bool
 
     private static let bottomAnchorId = "sky-conversation-bottom-anchor"
 
@@ -47,8 +53,8 @@ public struct ConversationDetailView: View {
         store: SkyAppStore,
         conversationId: String,
         availableModels: [String] = [
+            "anthropic/claude-opus-5-5",
             "anthropic/claude-sonnet-4-5",
-            "anthropic/claude-opus-4-1",
             "openai/gpt-5",
         ],
         onOpenAttachment: ((ConversationAttachment, Data) -> Void)? = nil
@@ -71,6 +77,10 @@ public struct ConversationDetailView: View {
         store.activeTurns[conversationId]
     }
 
+    private var queuedMessages: [QueuedMessage] {
+        store.queuedMessagesByConversation[conversationId] ?? []
+    }
+
     private var streamingText: String {
         store.streamingTextByConversation[conversationId] ?? ""
     }
@@ -85,11 +95,19 @@ public struct ConversationDetailView: View {
         return !alreadyRendered && (!streamingText.isEmpty || !activeTurn.tools.isEmpty)
     }
 
+    private var isEditingQueuedMessage: Bool {
+        editingQueuedMessage != nil
+    }
+
+    private var hasAnyAttachments: Bool {
+        !editingQueuedAttachments.isEmpty || !pendingAttachments.isEmpty
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         if hasMore {
                             HStack {
                                 Spacer()
@@ -112,7 +130,19 @@ public struct ConversationDetailView: View {
                             .padding(.top, 8)
                         }
 
-                        ForEach(messages) { message in
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            if shouldShowTimestampDivider(at: index) {
+                                HStack {
+                                    Spacer()
+                                    Text(SkyUIFormatters.chatTimestampDivider(fromMillis: message.createdAt))
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(.top, index == 0 ? 4 : 12)
+                                .padding(.bottom, 4)
+                            }
+
                             MessageBubbleView(
                                 message: message,
                                 activeTurn: activeTurn?.assistantMessageId == message.id ? activeTurn : nil,
@@ -137,6 +167,20 @@ public struct ConversationDetailView: View {
                             .id("streaming-\(activeTurn.turnId)")
                         }
 
+                        if !queuedMessages.isEmpty {
+                            QueuedMessagesSectionView(
+                                queuedMessages: queuedMessages,
+                                isRunning: activeTurn != nil,
+                                editingQueuedMessageId: editingQueuedMessage?.id,
+                                busyQueuedMessageId: busyQueuedMessageId,
+                                onSendNow: promoteQueuedMessage,
+                                onEdit: beginEditingQueuedMessage,
+                                onCancelEdit: cancelEditingQueuedMessage,
+                                onRemove: removeQueuedMessage
+                            )
+                            .padding(.top, 4)
+                        }
+
                         Color.clear
                             .frame(height: 1)
                             .id(Self.bottomAnchorId)
@@ -153,8 +197,15 @@ public struct ConversationDetailView: View {
                 .onChange(of: activeTurn?.tools.count ?? 0) { _ in
                     scrollToBottom(proxy)
                 }
-                .onAppear {
+                .onChange(of: queuedMessages.count) { _ in
                     scrollToBottom(proxy)
+                }
+                .onChange(of: conversationId) { _ in
+                    clearQueuedEditState(restoreStash: false)
+                    scrollToBottom(proxy, animated: false)
+                }
+                .onAppear {
+                    scrollToBottom(proxy, animated: false)
                 }
             }
 
@@ -169,6 +220,11 @@ public struct ConversationDetailView: View {
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 modelPickerMenu
+            }
+        }
+        .onChange(of: queuedMessages) { updated in
+            if let editing = editingQueuedMessage, !updated.contains(where: { $0.id == editing.id }) {
+                clearQueuedEditState(restoreStash: true)
             }
         }
         .fileImporter(
@@ -200,11 +256,31 @@ public struct ConversationDetailView: View {
         }
     }
 
+    private func shouldShowTimestampDivider(at index: Int) -> Bool {
+        guard index < messages.count else { return false }
+        if index == 0 {
+            return true
+        }
+        let previous = messages[index - 1]
+        let current = messages[index]
+        return (current.createdAt - previous.createdAt) >= 20 * 60 * 1000
+    }
+
     private var displayTitle: String {
         if let title = conversation?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
         }
         return "새 대화"
+    }
+
+    private var effectiveModelLabel: String {
+        if let model = conversation?.model, !model.isEmpty {
+            return SkyUIFormatters.shortModelName(model)
+        }
+        if let configured = store.daemonStatus?.agent.model, !configured.isEmpty {
+            return SkyUIFormatters.shortModelName(configured)
+        }
+        return "기본 모델"
     }
 
     private var modelPickerMenu: some View {
@@ -244,7 +320,7 @@ public struct ConversationDetailView: View {
                 isShowingCustomModelAlert = true
             }
         } label: {
-            Label(conversation?.model ?? "기본 모델", systemImage: "cpu")
+            Label(effectiveModelLabel, systemImage: "cpu")
         }
     }
 
@@ -261,12 +337,50 @@ public struct ConversationDetailView: View {
 
     private var composerBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !pendingAttachments.isEmpty {
+            if isEditingQueuedMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("대기 메시지 편집 중")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("취소") {
+                        cancelEditingQueuedMessage()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 4)
+            }
+
+            if hasAnyAttachments {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        ForEach(editingQueuedAttachments) { item in
+                            HStack(spacing: 4) {
+                                Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
+                                    .font(.caption)
+                                Text(item.filename)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Button {
+                                    editingQueuedAttachments.removeAll(where: { $0.id == item.id })
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                        }
+
                         ForEach(pendingAttachments) { item in
                             HStack(spacing: 4) {
-                                Image(systemName: "paperclip")
+                                Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
                                     .font(.caption)
                                 Text(item.filename)
                                     .font(.caption)
@@ -294,43 +408,112 @@ public struct ConversationDetailView: View {
                     Image(systemName: "paperclip")
                 }
                 .buttonStyle(.borderless)
+                .disabled(!store.isConnected)
 
                 TextField("메시지", text: $draftText, axis: .vertical)
                     .lineLimit(1...6)
                     .textFieldStyle(.roundedBorder)
+                    .focused($isComposerFocused)
+                    .disabled(!store.isConnected)
 
-                if activeTurn != nil {
-                    Button {
-                        Task {
-                            await store.abortTurn(conversationId: conversationId)
-                        }
-                    } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.title3)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.red)
-                } else {
-                    Button {
-                        sendCurrentDraft()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title3)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!canSend)
-                }
+                composerActionButtons
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
     }
 
-    private var canSend: Bool {
-        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
+    @ViewBuilder
+    private var composerActionButtons: some View {
+        if isEditingQueuedMessage {
+            HStack(spacing: 6) {
+                Button {
+                    saveEditingQueuedMessage(steerAfterSave: true)
+                } label: {
+                    Image(systemName: "arrow.turn.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.secondary.opacity(0.16)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("수정 후 바로 보내기")
+
+                Button {
+                    saveEditingQueuedMessage(steerAfterSave: false)
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!canSend)
+                .accessibilityLabel("수정 저장")
+            }
+        } else if activeTurn != nil {
+            if canSend {
+                HStack(spacing: 6) {
+                    Button {
+                        sendCurrentDraft(mode: .steer)
+                    } label: {
+                        Image(systemName: "arrow.turn.up.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color.secondary.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.isConnected)
+                    .accessibilityLabel("바로 끼어들기")
+
+                    Button {
+                        sendCurrentDraft(mode: .queue)
+                    } label: {
+                        Image(systemName: "text.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.isConnected)
+                    .accessibilityLabel("대기열에 추가")
+                }
+            } else {
+                Button {
+                    Task {
+                        await store.abortTurn(conversationId: conversationId)
+                    }
+                } label: {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.title3)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.red)
+                .accessibilityLabel("중단")
+            }
+        } else {
+            Button {
+                sendCurrentDraft(mode: .queue)
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title3)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canSend)
+            .accessibilityLabel("보내기")
+        }
     }
 
-    private func sendCurrentDraft() {
+    private var canSend: Bool {
+        store.isConnected && (
+            !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !pendingAttachments.isEmpty
+                || !editingQueuedAttachments.isEmpty
+        )
+    }
+
+    private func sendCurrentDraft(mode: MessageDispatchMode) {
         guard canSend else { return }
         let text = draftText
         let attachments = pendingAttachments.map { ($0.filename, $0.mimeType, $0.data) }
@@ -340,13 +523,114 @@ public struct ConversationDetailView: View {
             await store.sendMessage(
                 conversationId: conversationId,
                 text: text,
-                attachments: attachments
+                attachments: attachments,
+                mode: mode
             )
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        withAnimation(.easeOut(duration: 0.15)) {
+    private func beginEditingQueuedMessage(_ item: QueuedMessage) {
+        if editingQueuedMessage == nil {
+            stashedDraftText = draftText
+            stashedPendingAttachments = pendingAttachments
+        }
+        editingQueuedMessage = item
+        editingQueuedAttachments = item.attachments
+        draftText = item.text
+        pendingAttachments = []
+        isComposerFocused = true
+    }
+
+    private func cancelEditingQueuedMessage() {
+        clearQueuedEditState(restoreStash: true)
+    }
+
+    private func clearQueuedEditState(restoreStash: Bool) {
+        guard editingQueuedMessage != nil else { return }
+        editingQueuedMessage = nil
+        editingQueuedAttachments = []
+        if restoreStash {
+            draftText = stashedDraftText
+            pendingAttachments = stashedPendingAttachments
+        }
+        stashedDraftText = ""
+        stashedPendingAttachments = []
+    }
+
+    private func saveEditingQueuedMessage(steerAfterSave: Bool) {
+        guard let editing = editingQueuedMessage else { return }
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !editingQueuedAttachments.isEmpty || !pendingAttachments.isEmpty else {
+            return
+        }
+        let updatedText = draftText
+        let keptAttachmentIds = editingQueuedAttachments.map(\.id)
+        let newAttachments = pendingAttachments.map { ($0.filename, $0.mimeType, $0.data) }
+        let restoreText = stashedDraftText
+        let restoreAttachments = stashedPendingAttachments
+
+        editingQueuedMessage = nil
+        editingQueuedAttachments = []
+        stashedDraftText = ""
+        stashedPendingAttachments = []
+        draftText = restoreText
+        pendingAttachments = restoreAttachments
+        busyQueuedMessageId = editing.id
+
+        Task {
+            defer { busyQueuedMessageId = nil }
+            let saved = await store.updateQueuedMessage(
+                conversationId: conversationId,
+                queuedMessageId: editing.id,
+                text: updatedText,
+                existingAttachmentIds: keptAttachmentIds,
+                newAttachments: newAttachments
+            )
+            if saved != nil && steerAfterSave {
+                await store.promoteQueuedMessage(
+                    conversationId: conversationId,
+                    queuedMessageId: editing.id
+                )
+            }
+        }
+    }
+
+    private func promoteQueuedMessage(_ item: QueuedMessage) {
+        guard busyQueuedMessageId == nil else { return }
+        if editingQueuedMessage?.id == item.id {
+            clearQueuedEditState(restoreStash: true)
+        }
+        busyQueuedMessageId = item.id
+        Task {
+            defer { busyQueuedMessageId = nil }
+            await store.promoteQueuedMessage(
+                conversationId: conversationId,
+                queuedMessageId: item.id
+            )
+        }
+    }
+
+    private func removeQueuedMessage(_ item: QueuedMessage) {
+        guard busyQueuedMessageId == nil else { return }
+        if editingQueuedMessage?.id == item.id {
+            clearQueuedEditState(restoreStash: true)
+        }
+        busyQueuedMessageId = item.id
+        Task {
+            defer { busyQueuedMessageId = nil }
+            await store.cancelQueuedMessage(
+                conversationId: conversationId,
+                queuedMessageId: item.id
+            )
+        }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.15)) {
+                proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            }
+        } else {
             proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
         }
     }
@@ -400,8 +684,23 @@ private struct MessageBubbleView: View {
         streamingOverride ?? message.content
     }
 
+    private var canCopyContent: Bool {
+        !displayContent.isEmpty && message.status != .streaming
+    }
+
     private var isUser: Bool {
         message.role == .user
+    }
+
+    private var originBadgeLabel: (text: String, icon: String)? {
+        switch message.origin {
+        case .proactive:
+            return ("프로액티브", "sparkles")
+        case .promoted:
+            return ("사이드챗 요약", "arrow.turn.up.left")
+        default:
+            return nil
+        }
     }
 
     var body: some View {
@@ -411,22 +710,57 @@ private struct MessageBubbleView: View {
             }
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
+                if let badge = originBadgeLabel {
+                    HStack(spacing: 4) {
+                        Image(systemName: badge.icon)
+                            .font(.caption2.weight(.semibold))
+                        Text(badge.text)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                }
+
                 if let tools = activeTurn?.tools, !tools.isEmpty {
                     ToolActivityStripView(tools: tools)
                 }
 
                 if !displayContent.isEmpty {
-                    renderedMarkdown(displayContent)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(bubbleBackground)
-                        .foregroundStyle(isUser ? Color.white : Color.primary)
+                    Group {
+                        if isUser {
+                            Text(displayContent)
+                                .lineSpacing(3)
+                                .textSelection(.enabled)
+                                .foregroundStyle(Color.white)
+                                .contextMenu {
+                                    if canCopyContent {
+                                        copyMenuItem
+                                    }
+                                }
+                        } else {
+                            SkyMarkdownView(
+                                source: displayContent,
+                                copyText: canCopyContent ? displayContent : nil
+                            )
+                            .foregroundStyle(Color.primary)
+                        }
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(bubbleBackground)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .contextMenu {
+                        if canCopyContent {
+                            copyMenuItem
+                        }
+                    }
                 } else if message.status == .streaming {
                     ProgressView()
                         .controlSize(.small)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 9)
                         .background(bubbleBackground)
                 }
 
@@ -441,7 +775,7 @@ private struct MessageBubbleView: View {
                                         ProgressView()
                                             .controlSize(.mini)
                                     } else {
-                                        Image(systemName: "doc")
+                                        Image(systemName: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc")
                                             .font(.caption)
                                     }
                                     Text(attachment.filename)
@@ -471,20 +805,16 @@ private struct MessageBubbleView: View {
     }
 
     private var bubbleBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(isUser ? Color.accentColor : Color.secondary.opacity(0.14))
     }
 
-    private func renderedMarkdown(_ source: String) -> Text {
-        if let attributed = try? AttributedString(
-            markdown: source,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            return Text(attributed)
+    private var copyMenuItem: some View {
+        Button {
+            SkyUIFormatters.copyToClipboard(displayContent)
+        } label: {
+            Label("복사", systemImage: "doc.on.doc")
         }
-        return Text(source)
     }
 }
 
@@ -499,17 +829,189 @@ private struct StreamingBubbleView: View {
                     ToolActivityStripView(tools: tools)
                 }
                 if !text.isEmpty {
-                    Text(text)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                    SkyMarkdownView(source: text)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 9)
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .fill(Color.secondary.opacity(0.14))
                         )
                 }
             }
             Spacer(minLength: 48)
+        }
+    }
+}
+
+private struct QueuedMessagesSectionView: View {
+    let queuedMessages: [QueuedMessage]
+    let isRunning: Bool
+    let editingQueuedMessageId: String?
+    let busyQueuedMessageId: String?
+    let onSendNow: (QueuedMessage) -> Void
+    let onEdit: (QueuedMessage) -> Void
+    let onCancelEdit: () -> Void
+    let onRemove: (QueuedMessage) -> Void
+
+    @State private var showAll = false
+
+    private static let maxVisibleRows = 3
+
+    private var isCollapsible: Bool {
+        queuedMessages.count > Self.maxVisibleRows
+    }
+
+    private var visibleMessages: [QueuedMessage] {
+        if isCollapsible && !showAll {
+            return Array(queuedMessages.prefix(Self.maxVisibleRows - 1))
+        }
+        return queuedMessages
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            ForEach(visibleMessages) { item in
+                QueuedMessageRowView(
+                    item: item,
+                    isRunning: isRunning,
+                    isEditing: item.id == editingQueuedMessageId,
+                    isBusy: busyQueuedMessageId != nil,
+                    onSendNow: { onSendNow(item) },
+                    onEdit: { onEdit(item) },
+                    onCancelEdit: onCancelEdit,
+                    onRemove: { onRemove(item) }
+                )
+            }
+
+            if isCollapsible {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showAll.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(showAll ? "접기" : "대기 중인 메시지 \(queuedMessages.count)개 모두 보기")
+                            .font(.caption.weight(.medium))
+                        Image(systemName: showAll ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+private struct QueuedMessageRowView: View {
+    let item: QueuedMessage
+    let isRunning: Bool
+    let isEditing: Bool
+    let isBusy: Bool
+    let onSendNow: () -> Void
+    let onEdit: () -> Void
+    let onCancelEdit: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 48)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !item.attachments.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(item.attachments) { attachment in
+                                HStack(spacing: 4) {
+                                    Image(systemName: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc")
+                                        .font(.caption2)
+                                    Text(attachment.filename)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(isEditing ? Color.primary : Color.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                            }
+                        }
+                    }
+
+                    if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(item.text)
+                            .lineSpacing(3)
+                            .foregroundStyle(isEditing ? Color.primary : Color.secondary)
+                            .multilineTextAlignment(.leading)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(
+                            isEditing
+                                ? Color.accentColor.opacity(0.75)
+                                : Color.secondary.opacity(0.45),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        )
+                )
+
+                HStack(spacing: 6) {
+                    if isEditing {
+                        Text("편집 중")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+
+                        Button("취소", action: onCancelEdit)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+                    } else {
+                        Button(action: onSendNow) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption2.weight(.semibold))
+                                Text("바로 보내기")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityLabel(isRunning ? "현재 응답에 바로 끼어들기" : "지금 바로 보내기")
+
+                        Button(action: onEdit) {
+                            Image(systemName: "pencil")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityLabel("편집")
+
+                        Button(action: onRemove) {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityLabel("대기열에서 제거")
+                    }
+                }
+                .padding(.trailing, 2)
+            }
         }
     }
 }

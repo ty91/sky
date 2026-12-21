@@ -134,6 +134,22 @@ struct MobileRootView: View {
             )
             .navigationTitle("Sky")
             .toolbar {
+                if !store.savedProfiles.isEmpty {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Menu("저장된 호스트") {
+                            ForEach(store.savedProfiles) { profile in
+                                Button {
+                                    Task {
+                                        await store.connectProfile(profile)
+                                    }
+                                } label: {
+                                    Text(profile.hostname ?? profile.endpoint)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if isAutoPairing {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         ProgressView()
@@ -943,6 +959,7 @@ private struct MobileOperationsSheetContainer: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var isShowingDisconnectConfirmation = false
+    @State private var isShowingHostManager = false
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
@@ -963,17 +980,38 @@ private struct MobileOperationsSheetContainer: View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(connectionStatusColor(for: store.connectionState))
-                        .frame(width: 8, height: 8)
+                    Button {
+                        isShowingHostManager = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(connectionStatusColor(for: store.connectionState))
+                                .frame(width: 8, height: 8)
 
-                    if let endpoint = store.currentProfile?.endpoint {
-                        Text(endpoint)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            if let endpoint = store.currentProfile?.endpoint {
+                                Text(endpoint)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+
+                            if store.savedProfiles.count > 1 {
+                                Text("호스트 \(store.savedProfiles.count)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                            }
+
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
 
                     Spacer()
 
@@ -1002,15 +1040,209 @@ private struct MobileOperationsSheetContainer: View {
                     }
                 }
             }
+            .sheet(isPresented: $isShowingHostManager) {
+                MobileHostProfilesSheet(store: store)
+            }
             .confirmationDialog(
                 "연결 해제",
                 isPresented: $isShowingDisconnectConfirmation
             ) {
                 Button("연결 해제", role: .destructive) {
-                    store.disconnectAndForgetProfile()
-                    dismiss()
+                    disconnectCurrentHost()
                 }
                 Button("취소", role: .cancel) {}
+            }
+        }
+    }
+
+    private func disconnectCurrentHost() {
+        if let current = store.currentProfile, store.savedProfiles.count > 1 {
+            store.forgetProfile(current)
+            if let fallback = store.savedProfiles.first {
+                Task {
+                    await store.connectProfile(fallback)
+                }
+            } else {
+                dismiss()
+            }
+        } else {
+            store.disconnectAndForgetProfile()
+            dismiss()
+        }
+    }
+}
+
+private struct MobileHostProfilesSheet: View {
+    @ObservedObject var store: SkyAppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isShowingAddHost = false
+    @State private var isShowingQRScanner = false
+    @State private var scannedPayload: PairingQRPayload?
+    @State private var isAutoPairing = false
+    @State private var pairingErrorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("저장된 호스트") {
+                    if store.savedProfiles.isEmpty {
+                        Text("연결된 호스트 없음")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.savedProfiles) { profile in
+                            let isActive = store.currentProfile?.id == profile.id
+                            HStack(spacing: 10) {
+                                Button {
+                                    guard !isActive else { return }
+                                    Task {
+                                        await store.connectProfile(profile)
+                                        dismiss()
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Circle()
+                                            .fill(isActive ? connectionStatusColor(for: store.connectionState) : Color.secondary.opacity(0.35))
+                                            .frame(width: 9, height: 9)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(profile.hostname ?? profile.endpoint)
+                                                .font(.subheadline.weight(isActive ? .semibold : .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(profile.endpoint)
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+
+                                        Spacer(minLength: 4)
+
+                                        if isActive {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button("제거", role: .destructive) {
+                                    removeProfile(profile)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        isShowingAddHost = true
+                    } label: {
+                        Label("새 호스트 연결", systemImage: "plus.circle")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("호스트")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("완료") {
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(isPresented: $isShowingAddHost) {
+                NavigationStack {
+                    PairingConnectView(
+                        store: store,
+                        deviceName: UIDevice.current.name,
+                        platform: "ios",
+                        scannedPayload: $scannedPayload,
+                        onTapScanQR: {
+                            isShowingQRScanner = true
+                        }
+                    )
+                    .navigationTitle("새 호스트 연결")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("취소") {
+                                isShowingAddHost = false
+                            }
+                        }
+                        if isAutoPairing {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                ProgressView()
+                            }
+                        }
+                    }
+                }
+                .sheet(isPresented: $isShowingQRScanner) {
+                    QRScannerView { payload in
+                        handleScannedPayload(payload)
+                    }
+                }
+                .onChange(of: store.currentProfile) { newProfile in
+                    if newProfile != nil {
+                        isShowingAddHost = false
+                    }
+                }
+            }
+            .alert(
+                "연결 오류",
+                isPresented: Binding(
+                    get: { pairingErrorMessage != nil },
+                    set: { presented in
+                        if !presented {
+                            pairingErrorMessage = nil
+                        }
+                    }
+                )
+            ) {
+                Button("확인", role: .cancel) {
+                    pairingErrorMessage = nil
+                }
+            } message: {
+                Text(pairingErrorMessage ?? "")
+            }
+        }
+    }
+
+    private func removeProfile(_ profile: SkyConnectionProfile) {
+        let wasActive = store.currentProfile?.id == profile.id
+        store.forgetProfile(profile)
+        if wasActive, let fallback = store.savedProfiles.first {
+            Task {
+                await store.connectProfile(fallback)
+            }
+        } else if store.savedProfiles.isEmpty {
+            dismiss()
+        }
+    }
+
+    private func handleScannedPayload(_ payload: PairingQRPayload) {
+        scannedPayload = payload
+        guard !isAutoPairing else { return }
+        let deviceName = UIDevice.current.name
+        Task {
+            isAutoPairing = true
+            defer { isAutoPairing = false }
+            do {
+                try await store.pairAndConnect(
+                    endpoint: payload.endpoint,
+                    code: payload.code,
+                    deviceName: deviceName,
+                    platform: "ios"
+                )
+                isShowingAddHost = false
+                dismiss()
+            } catch {
+                pairingErrorMessage = error.localizedDescription
             }
         }
     }

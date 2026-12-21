@@ -16,16 +16,52 @@ struct MobileRoutinesView: View {
         List {
             Section("메인 세그먼트") {
                 if let segment = activeSegment {
+                    let contextCapacity = 200_000.0
+                    let contextRatio = min(1.0, max(0.0, Double(segment.lastInputTokens) / contextCapacity))
+                    let hitRate = segment.cacheHitRate ?? 0
+
                     LabeledContent("세그먼트", value: "#\(segment.segmentIndex)")
                     LabeledContent("턴", value: "\(segment.turnCount)")
-                    LabeledContent("입력 토큰", value: formattedNumber(segment.lastInputTokens))
-                    LabeledContent("캐시 적중률", value: formattedCacheHitRate(segment.cacheHitRate))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("컨텍스트")
+                            Spacer()
+                            Text("\(SkyUIFormatters.tokenCount(segment.lastInputTokens)) / 200K")
+                                .font(.subheadline.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        MobileGaugeBar(
+                            value: contextRatio,
+                            tint: contextRatio > 0.8 ? .orange : .accentColor
+                        )
+                    }
+                    .padding(.vertical, 2)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("캐시 적중률")
+                            Spacer()
+                            Text(formattedCacheHitRate(segment.cacheHitRate))
+                                .font(.subheadline.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        MobileGaugeBar(
+                            value: min(1.0, max(0.0, hitRate)),
+                            tint: .green
+                        )
+                    }
+                    .padding(.vertical, 2)
 
                     if segment.lastCacheReadTokens > 0 || segment.lastCacheWriteTokens > 0 {
                         LabeledContent(
                             "캐시 읽기 / 쓰기",
                             value: "\(formattedNumber(segment.lastCacheReadTokens)) / \(formattedNumber(segment.lastCacheWriteTokens))"
                         )
+                    }
+
+                    if let lastTurn = formatRelativeMillis(segment.lastTurnAt) {
+                        LabeledContent("최근 턴", value: lastTurn)
                     }
 
                     if let started = formatRelativeMillis(segment.startedAt) {
@@ -47,7 +83,7 @@ struct MobileRoutinesView: View {
                         }
                     }
                 }
-                .disabled(isRollingOver || store.mainConversationId == nil)
+                .disabled(!store.isConnected || isRollingOver || activeSegment == nil)
             }
 
             Section("백그라운드 작업") {
@@ -104,13 +140,11 @@ struct MobileRoutinesView: View {
 
     private func backgroundTaskRow(_ task: BackgroundTaskSummary) -> some View {
         HStack(alignment: .top, spacing: 10) {
+            taskStatusIcon(task.status)
+                .padding(.top, 2)
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    if task.status == .running {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
-
                     Text(task.title)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(2)
@@ -166,7 +200,7 @@ struct MobileRoutinesView: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
 
-                    Text(job.kind.rawValue)
+                    Text(job.kind == .cron ? "반복" : "1회")
                         .font(.caption2)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
@@ -244,6 +278,28 @@ struct MobileRoutinesView: View {
         return "\(Int((rate * 100).rounded()))%"
     }
 
+    @ViewBuilder
+    private func taskStatusIcon(_ status: BackgroundTaskStatus) -> some View {
+        switch status {
+        case .running:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 16, height: 16)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+        case .cancelled:
+            Image(systemName: "slash.circle")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private func taskStatusLabel(_ status: BackgroundTaskStatus) -> String {
         switch status {
         case .running:
@@ -298,5 +354,24 @@ struct MobileRoutinesView: View {
         case .failed:
             return .red
         }
+    }
+}
+
+private struct MobileGaugeBar: View {
+    let value: Double
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.secondary.opacity(0.16))
+
+                Capsule(style: .continuous)
+                    .fill(tint)
+                    .frame(width: max(value > 0 ? 4 : 0, geometry.size.width * value))
+            }
+        }
+        .frame(height: 6)
     }
 }

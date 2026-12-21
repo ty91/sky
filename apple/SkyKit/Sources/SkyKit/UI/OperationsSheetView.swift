@@ -1,9 +1,4 @@
 import SwiftUI
-#if os(macOS)
-import AppKit
-#elseif os(iOS)
-import UIKit
-#endif
 
 public enum OperationsTab: String, CaseIterable, Identifiable, Sendable {
     case settings
@@ -246,13 +241,28 @@ private struct PromptsTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Picker("파일", selection: $selectedRole) {
-                    ForEach(displayedRoles, id: \.self) { role in
-                        Text(label(for: role)).tag(role)
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(displayedRoles, id: \.self) { role in
+                            let isSelected = (selectedPrompt?.role ?? selectedRole) == role
+                            Button {
+                                selectedRole = role
+                            } label: {
+                                Text(label(for: role))
+                                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
 
                 Button {
                     Task {
@@ -264,7 +274,8 @@ private struct PromptsTabView: View {
                 .buttonStyle(.borderless)
                 .disabled(isLoading)
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
 
             Divider()
 
@@ -331,7 +342,7 @@ private struct SchedulerTabView: View {
                         HStack(spacing: 6) {
                             Text(job.title)
                                 .font(.headline)
-                            Text(job.kind.rawValue)
+                            Text(job.kind == .cron ? "반복" : "1회")
                                 .font(.caption2)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -491,12 +502,7 @@ private struct DevicesTabView: View {
     }
 
     private func copyToClipboard(_ value: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #elseif os(iOS)
-        UIPasteboard.general.string = value
-        #endif
+        SkyUIFormatters.copyToClipboard(value)
     }
 }
 

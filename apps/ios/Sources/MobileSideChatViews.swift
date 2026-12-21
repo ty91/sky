@@ -38,6 +38,7 @@ struct MobilePhotoPickerToolbarButton: View {
                 ) {
                     Image(systemName: "photo")
                 }
+                .disabled(!store.isConnected)
             }
         }
         .onChange(of: selectedPhotoItems) { items in
@@ -367,35 +368,46 @@ struct MobileQuickSideChatSheet: View {
     @State private var pendingAttachments: [MobileDraftAttachment] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isShowingFileImporter = false
+    @State private var isShowingCustomModelAlert = false
+    @State private var customModelDraft = ""
     @State private var isSending = false
     @FocusState private var isComposerFocused: Bool
 
     private static let fallbackModels = [
-        "anthropic/claude-opus-4-6",
+        "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-4-5",
         "openai/gpt-5",
     ]
 
-    private var hostDefaultModelLabel: String {
+    private var hostDefaultModel: String? {
         if let model = store.daemonStatus?.agent.model, !model.isEmpty {
             return model
         }
         if let model = store.configuration?.settings.model, !model.isEmpty {
             return model
         }
-        return "Opus"
+        return nil
+    }
+
+    private var effectiveModelLabel: String {
+        SkyUIFormatters.shortModelName(selectedModel ?? hostDefaultModel)
     }
 
     private var modelChoices: [String] {
         var result = Self.fallbackModels
-        if let configured = store.daemonStatus?.agent.model, !configured.isEmpty, !result.contains(configured) {
+        if let configured = hostDefaultModel, !result.contains(configured) {
             result.insert(configured, at: 0)
+        }
+        if let selectedModel, !selectedModel.isEmpty, !result.contains(selectedModel) {
+            result.insert(selectedModel, at: 0)
         }
         return result
     }
 
     private var canSend: Bool {
-        !isSending && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty)
+        store.isConnected && !isSending && (
+            !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
+        )
     }
 
     var body: some View {
@@ -430,10 +442,11 @@ struct MobileQuickSideChatSheet: View {
                     Button {
                         selectedModel = nil
                     } label: {
+                        let defaultLabel = "기본 (\(SkyUIFormatters.shortModelName(hostDefaultModel)))"
                         if selectedModel == nil {
-                            Label("기본 (\(hostDefaultModelLabel))", systemImage: "checkmark")
+                            Label(defaultLabel, systemImage: "checkmark")
                         } else {
-                            Text("기본 (\(hostDefaultModelLabel))")
+                            Text(defaultLabel)
                         }
                     }
 
@@ -450,10 +463,17 @@ struct MobileQuickSideChatSheet: View {
                             }
                         }
                     }
+
+                    Divider()
+
+                    Button("직접 입력...") {
+                        customModelDraft = selectedModel ?? ""
+                        isShowingCustomModelAlert = true
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "cpu")
-                        Text(selectedModel ?? hostDefaultModelLabel)
+                        Text(effectiveModelLabel)
                             .lineLimit(1)
                     }
                     .font(.caption.weight(.medium))
@@ -493,7 +513,7 @@ struct MobileQuickSideChatSheet: View {
                         HStack(spacing: 8) {
                             ForEach(pendingAttachments) { item in
                                 HStack(spacing: 4) {
-                                    Image(systemName: "paperclip")
+                                    Image(systemName: item.mimeType.hasPrefix("image/") ? "photo" : "doc")
                                         .font(.caption)
                                     Text(item.filename)
                                         .font(.caption)
@@ -585,6 +605,14 @@ struct MobileQuickSideChatSheet: View {
         ) { result in
             if case .success(let urls) = result {
                 loadSelectedFiles(urls)
+            }
+        }
+        .alert("모델 지정", isPresented: $isShowingCustomModelAlert) {
+            TextField("provider/model", text: $customModelDraft)
+            Button("취소", role: .cancel) {}
+            Button("적용") {
+                let trimmed = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                selectedModel = trimmed.isEmpty ? nil : trimmed
             }
         }
     }

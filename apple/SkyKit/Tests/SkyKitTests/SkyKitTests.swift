@@ -1886,6 +1886,45 @@ final class SkyKitTests: XCTestCase {
         let decoded = try JSONDecoder().decode(WorkspacePromptSnapshot.self, from: encoded)
         XCTAssertEqual(decoded, store.prompts)
     }
+
+    func testMarkdownParserSplitsTextAndFencedCodeBlocks() {
+        let source = """
+        앞쪽 설명입니다.
+
+        ```swift
+        let x = 1
+        print(x)
+        ```
+
+        뒷쪽 마무리입니다.
+        """
+        let segments = SkyMarkdownParser.parse(source)
+        XCTAssertEqual(
+            segments,
+            [
+                .text(id: 0, content: "앞쪽 설명입니다."),
+                .code(id: 1, language: "swift", content: "let x = 1\nprint(x)"),
+                .text(id: 2, content: "뒷쪽 마무리입니다."),
+            ]
+        )
+
+        let unclosed = "```python\nprint('hi')"
+        XCTAssertEqual(
+            SkyMarkdownParser.parse(unclosed),
+            [.code(id: 0, language: "python", content: "print('hi')")]
+        )
+    }
+
+    func testUIFormattersShortModelNameAndTokenCount() {
+        XCTAssertEqual(SkyUIFormatters.shortModelName("anthropic/claude-opus-5-5"), "claude-opus-5-5")
+        XCTAssertEqual(SkyUIFormatters.shortModelName("gpt-5"), "gpt-5")
+        XCTAssertEqual(SkyUIFormatters.shortModelName("   "), "기본 모델")
+        XCTAssertEqual(SkyUIFormatters.shortModelName(nil), "기본 모델")
+
+        XCTAssertEqual(SkyUIFormatters.tokenCount(420), "420")
+        XCTAssertEqual(SkyUIFormatters.tokenCount(12_500), "12.5K")
+        XCTAssertEqual(SkyUIFormatters.tokenCount(1_500_000), "1.5M")
+    }
 }
 
 private actor MockCommandRecorder {
