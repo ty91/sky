@@ -195,6 +195,7 @@ public enum RuntimeKind: String, Codable, Sendable, Equatable, Hashable {
 public enum AgentBackend: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case pi
     case claudeAgentSDK = "claude-agent-sdk"
+    case agyAcp = "agy-acp"
 }
 
 public enum AgentEffort: String, Codable, Sendable, Equatable, Hashable, CaseIterable {

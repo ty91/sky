@@ -85,7 +85,7 @@
       "properties": {
         "backend": {
           "type": ["string", "null"],
-          "enum": ["pi", "claude-agent-sdk", null]
+          "enum": ["pi", "claude-agent-sdk", "agy-acp", null]
         },
         "model": {
           "type": ["string", "null"]

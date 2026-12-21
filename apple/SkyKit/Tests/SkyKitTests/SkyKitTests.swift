@@ -444,6 +444,28 @@ final class SkyKitTests: XCTestCase {
         XCTAssertTrue(object?["effort"] is NSNull)
     }
 
+    func testAgentBackendAgyAcpCodableRoundTrip() throws {
+        let encodedBackend = try encoder.encode(AgentBackend.agyAcp)
+        XCTAssertEqual(String(data: encodedBackend, encoding: .utf8), "\"agy-acp\"")
+
+        let decodedBackend = try decoder.decode(AgentBackend.self, from: encodedBackend)
+        XCTAssertEqual(decodedBackend, .agyAcp)
+
+        let agent = DaemonAgent(backend: .agyAcp, model: "antigravity/gemini-4-neon")
+        let encodedAgent = try encoder.encode(agent)
+        let decodedAgent = try decoder.decode(DaemonAgent.self, from: encodedAgent)
+        XCTAssertEqual(decodedAgent, agent)
+
+        let patch = SettingsPatch(
+            agentBackend: .agyAcp,
+            model: "antigravity/gemini-4-neon"
+        )
+        let encodedPatch = try encoder.encode(patch)
+        let patchObject = try JSONSerialization.jsonObject(with: encodedPatch) as? [String: Any]
+        XCTAssertEqual(patchObject?["agentBackend"] as? String, "agy-acp")
+        XCTAssertEqual(patchObject?["model"] as? String, "antigravity/gemini-4-neon")
+    }
+
     func testPairingQRPayloadRoundTripURLAndJSON() throws {
         let original = PairingQRPayload(
             endpoint: "http://100.64.0.10:4815",

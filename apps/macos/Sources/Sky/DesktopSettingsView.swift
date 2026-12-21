@@ -349,6 +349,7 @@ private struct AgentSettingsSectionView: View {
                         Picker("", selection: $backend) {
                             Text("Pi").tag(AgentBackend.pi)
                             Text("Claude Agent SDK").tag(AgentBackend.claudeAgentSDK)
+                            Text("Antigravity ACP").tag(AgentBackend.agyAcp)
                         }
                         .labelsHidden()
                         .frame(width: 200)
@@ -431,74 +432,76 @@ private struct AgentSettingsSectionView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                SkySectionHeader(title: "Claude OAuth")
-                SkyCard {
-                    if let metadata = store.configuration?.secrets[Self.claudeSecretName] {
+            if backend == .claudeAgentSDK {
+                VStack(alignment: .leading, spacing: 8) {
+                    SkySectionHeader(title: "Claude OAuth")
+                    SkyCard {
+                        if let metadata = store.configuration?.secrets[Self.claudeSecretName] {
+                            HStack {
+                                Text("상태")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(SkyPalette.primaryInk)
+                                Spacer()
+                                Text(metadata.configured ? (metadata.source?.rawValue ?? "configured") : "미설정")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(metadata.configured ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        Capsule().fill(
+                                            (metadata.configured ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
+                                                .opacity(0.12)
+                                        )
+                                    )
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 13)
+
+                            SkyCardDivider(leadingInset: 18)
+                        }
+
                         HStack {
-                            Text("상태")
+                            Text("토큰")
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(SkyPalette.primaryInk)
-                            Spacer()
-                            Text(metadata.configured ? (metadata.source?.rawValue ?? "configured") : "미설정")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(metadata.configured ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule().fill(
-                                        (metadata.configured ? SkyPalette.statusGreen : SkyPalette.secondaryInk)
-                                            .opacity(0.12)
-                                    )
-                                )
+                                .frame(width: 96, alignment: .leading)
+                            SecureField("sk-ant-...", text: $oauthTokenDraft)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13, design: .monospaced))
+                                .multilineTextAlignment(.trailing)
+                                .autocorrectionDisabled()
                         }
                         .padding(.horizontal, 18)
                         .padding(.vertical, 13)
 
                         SkyCardDivider(leadingInset: 18)
-                    }
 
-                    HStack {
-                        Text("토큰")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(SkyPalette.primaryInk)
-                            .frame(width: 96, alignment: .leading)
-                        SecureField("sk-ant-...", text: $oauthTokenDraft)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13, design: .monospaced))
-                            .multilineTextAlignment(.trailing)
-                            .autocorrectionDisabled()
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 13)
-
-                    SkyCardDivider(leadingInset: 18)
-
-                    HStack {
-                        Button("토큰 저장") {
-                            let token = oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !token.isEmpty else { return }
-                            oauthTokenDraft = ""
-                            Task {
-                                await store.setSecret(name: Self.claudeSecretName, value: token)
-                            }
-                        }
-                        .buttonStyle(SkyPillButtonStyle(prominent: true))
-                        .disabled(oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        Spacer()
-
-                        if store.configuration?.secrets[Self.claudeSecretName]?.configured == true {
-                            Button("토큰 삭제") {
+                        HStack {
+                            Button("토큰 저장") {
+                                let token = oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !token.isEmpty else { return }
+                                oauthTokenDraft = ""
                                 Task {
-                                    await store.deleteSecret(name: Self.claudeSecretName)
+                                    await store.setSecret(name: Self.claudeSecretName, value: token)
                                 }
                             }
-                            .buttonStyle(SkyPillButtonStyle(destructive: true))
+                            .buttonStyle(SkyPillButtonStyle(prominent: true))
+                            .disabled(oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                            Spacer()
+
+                            if store.configuration?.secrets[Self.claudeSecretName]?.configured == true {
+                                Button("토큰 삭제") {
+                                    Task {
+                                        await store.deleteSecret(name: Self.claudeSecretName)
+                                    }
+                                }
+                                .buttonStyle(SkyPillButtonStyle(destructive: true))
+                            }
                         }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
                 }
             }
         }

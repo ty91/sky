@@ -75,6 +75,7 @@ public struct SkyComposerView: View {
             "anthropic/claude-opus-5-5",
             "anthropic/claude-sonnet-4-5",
             "openai/gpt-5",
+            "antigravity/gemini-4-neon",
         ],
         isFocused: FocusState<Bool>.Binding,
         onSelectModel: ((String?) -> Void)? = nil,

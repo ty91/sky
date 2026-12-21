@@ -55,6 +55,8 @@ private struct DesktopInspectorView: View {
             return "Claude Agent SDK"
         case .pi:
             return "Pi"
+        case .agyAcp:
+            return "Antigravity ACP"
         }
     }
 

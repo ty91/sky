@@ -52,6 +52,7 @@ public struct ConversationDetailView: View {
             "anthropic/claude-opus-5-5",
             "anthropic/claude-sonnet-4-5",
             "openai/gpt-5",
+            "antigravity/gemini-4-neon",
         ],
         onOpenAttachment: ((ConversationAttachment, Data) -> Void)? = nil
     ) {

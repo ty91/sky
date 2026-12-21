@@ -150,3 +150,18 @@ test('schema validator rejects missing required fields and unexpected properties
     /unexpected property "unexpectedField"/,
   );
 });
+
+test('daemon-status schema accepts agy-acp agent backend', () => {
+  assert.ok(
+    schema.properties.agent.properties.backend.enum.includes('agy-acp'),
+    'schema agent.backend enum must include agy-acp',
+  );
+  const withAgyAcp = {
+    ...fixture,
+    agent: {
+      backend: 'agy-acp',
+      model: 'antigravity/gemini-4-neon',
+    },
+  };
+  assertMatchesSchema(withAgyAcp, schema);
+});

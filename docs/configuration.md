@@ -37,7 +37,7 @@ sky init --from-stdin --json < init.json
 Sky는 non-secret 설정을 schema version과 revision이 있는 `settings.json`에, credential을 private `secrets.json`에 분리해 저장합니다. 기존 `settings.json`에 레거시 필드가 남아 있어도 안전하게 호환 처리됩니다. 두 파일의 물리 형식은 public interface가 아니며, 설정 변경은 active runtime을 자동으로 바꾸지 않습니다. `GET /configuration`의 `activeRevision`과 `restartRequired`로 disk/active 차이를 확인합니다.
 
 - `model`: 필수 `<provider>/<model>` 값입니다.
-- `backend` 또는 `agentBackend`: `pi`(기본값) 또는 `claude-agent-sdk`입니다.
+- `backend` 또는 `agentBackend`: `pi`(기본값), `claude-agent-sdk`, 또는 `agy-acp`입니다.
 - `effort`: 선택적인 `medium`, `high`, `xhigh`입니다. `null`은 기존 값을 제거합니다.
 - `workspace`: 선택적인 절대경로입니다. 기본값은 선택한 Sky home의 `workspace`입니다.
 - `claudeAgentSdk.oauthToken`: Claude Agent SDK backend에 필요합니다. `CLAUDE_CODE_OAUTH_TOKEN` 환경변수가 있으면 stored value보다 우선합니다.
@@ -64,8 +64,9 @@ Sky가 만드는 directory는 `0700`, settings·secret·DB와 WAL/SHM·cursor·t
 
 - `pi`: 기본값입니다. Pi coding agent SDK를 직접 사용하며, 모델 인증과 provider 선택은 Pi model registry와 AuthStorage를 따릅니다.
 - `claude-agent-sdk`: Claude Agent SDK를 사용합니다. `claudeAgentSdk.oauthToken`을 설정하거나 데몬 환경에 `CLAUDE_CODE_OAUTH_TOKEN`을 주입합니다. 명시적인 환경변수가 있으면 우선합니다. Sky는 SDK 호출 환경에서 `ANTHROPIC_API_KEY`를 제거하고 OAuth token을 전달합니다.
+- `agy-acp`: Antigravity ACP(`agy acp`)를 사용합니다. Sky secret을 따로 저장하지 않으며 로컬에서 `agy login`으로 로그인해 macOS Keychain에 저장된 인증을 사용합니다. `agy` 실행 파일은 `SKY_AGY_EXECUTABLE` 환경변수, `PATH`, 기본 설치 경로(`~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, `~/.antigravity/bin/agy`) 순으로 탐색합니다. 전용 에이전트 프로필과 ACP 상태는 `<SKY_HOME>/agy` 아래에 격리해 보관합니다.
 
-`model` 값은 `<provider>/<model>` 형식이어야 합니다. 예를 들어 `anthropic/claude-opus-4-7`처럼 provider와 model id를 함께 지정합니다. Pi backend는 이 값을 Pi model registry에서 찾고, Claude Agent SDK backend는 `anthropic/` provider를 제거한 model id를 SDK에 전달합니다.
+`model` 값은 `<provider>/<model>` 형식이어야 합니다. 예를 들어 `anthropic/claude-opus-4-7`이나 `antigravity/gemini-4-neon`처럼 provider와 model id를 함께 지정합니다. Pi backend는 이 값을 Pi model registry에서 찾고, Claude Agent SDK backend는 `anthropic/` provider를 제거한 model id를 SDK에 전달하며, Antigravity ACP backend는 `antigravity/` provider를 제거한 model id를 `agy acp` 세션에 전달합니다.
 
 인증이 없거나 모델 이름을 backend가 찾지 못하면 session 생성 단계의 model/auth 오류가 그대로 보고됩니다. 먼저 선택한 backend의 로컬 인증 상태와 모델 이름을 확인하세요.
 
@@ -77,11 +78,11 @@ Sky가 만드는 directory는 `0700`, settings·secret·DB와 WAL/SHM·cursor·t
 
 Memory 입력으로 쓰는 transcript는 `transcripts/<대화 ID>/<session ID>.md`에 기록됩니다.
 
-| 항목 | pi | claude-agent-sdk |
-| --- | --- | --- |
-| 복원 시 system prompt | Pi 세션 파일의 prompt snapshot 사용 | Sky DB에 저장한 최초 prompt snapshot 사용 |
-| 세션 파일 | Sky가 Pi 세션 파일 경로를 보관 | SDK가 `~/.claude/projects/` 아래에서 관리 |
-| 프로세스 | 데몬 내부에서 실행 | 턴마다 subprocess 사용 |
-| 도구 이름 | Pi의 built-in 소문자 이름으로 매핑 | 지원하지 않는 이름을 제외하고 커스텀 도구를 `mcp__sky__<tool>`로 노출 |
+| 항목 | pi | claude-agent-sdk | agy-acp |
+| --- | --- | --- | --- |
+| 복원 시 system prompt | Pi 세션 파일의 prompt snapshot 사용 | Sky DB에 저장한 최초 prompt snapshot 사용 | Sky DB에 저장한 최초 prompt snapshot 사용 |
+| 세션 파일 | Sky가 Pi 세션 파일 경로를 보관 | SDK가 `~/.claude/projects/` 아래에서 관리 | `agy acp`가 `<SKY_HOME>/agy` 아래에서 관리 |
+| 프로세스 | 데몬 내부에서 실행 | 턴마다 subprocess 사용 | 세션당 `agy acp` subprocess 사용 |
+| 도구 이름 | Pi의 built-in 소문자 이름으로 매핑 | 지원하지 않는 이름을 제외하고 커스텀 도구를 `mcp__sky__<tool>`로 노출 | built-in 도구(`run_command`, `read_file`, `write_file`, `edit_file`, `search_web`) 매핑과 로컬 MCP HTTP 서버(`sky`)로 커스텀 도구 노출 |
 
 복원된 세션에서는 prompt loader를 다시 실행하지 않습니다. Workspace prompt를 수정해도 기존 대화의 snapshot이 자동으로 바뀌지는 않습니다.

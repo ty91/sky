@@ -105,6 +105,7 @@ private struct AgentSettingsTabView: View {
                 Picker("백엔드", selection: $backend) {
                     Text("Pi").tag(AgentBackend.pi)
                     Text("Claude Agent SDK").tag(AgentBackend.claudeAgentSDK)
+                    Text("Antigravity ACP").tag(AgentBackend.agyAcp)
                 }
 
                 TextField("모델", text: $model)
@@ -146,36 +147,38 @@ private struct AgentSettingsTabView: View {
                 }
             }
 
-            Section("Claude OAuth") {
-                if let metadata = store.configuration?.secrets[Self.claudeSecretName] {
-                    LabeledContent("상태") {
-                        Text(metadata.configured ? (metadata.source?.rawValue ?? "configured") : "미설정")
-                    }
-                }
-
-                SecureField("토큰", text: $oauthTokenDraft)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-
-                HStack {
-                    Button("토큰 저장") {
-                        let token = oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !token.isEmpty else { return }
-                        oauthTokenDraft = ""
-                        Task {
-                            await store.setSecret(name: Self.claudeSecretName, value: token)
+            if backend == .claudeAgentSDK {
+                Section("Claude OAuth") {
+                    if let metadata = store.configuration?.secrets[Self.claudeSecretName] {
+                        LabeledContent("상태") {
+                            Text(metadata.configured ? (metadata.source?.rawValue ?? "configured") : "미설정")
                         }
                     }
-                    .disabled(oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Spacer()
+                    SecureField("토큰", text: $oauthTokenDraft)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
 
-                    if store.configuration?.secrets[Self.claudeSecretName]?.configured == true {
-                        Button("토큰 삭제", role: .destructive) {
+                    HStack {
+                        Button("토큰 저장") {
+                            let token = oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !token.isEmpty else { return }
+                            oauthTokenDraft = ""
                             Task {
-                                await store.deleteSecret(name: Self.claudeSecretName)
+                                await store.setSecret(name: Self.claudeSecretName, value: token)
+                            }
+                        }
+                        .disabled(oauthTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Spacer()
+
+                        if store.configuration?.secrets[Self.claudeSecretName]?.configured == true {
+                            Button("토큰 삭제", role: .destructive) {
+                                Task {
+                                    await store.deleteSecret(name: Self.claudeSecretName)
+                                }
                             }
                         }
                     }
