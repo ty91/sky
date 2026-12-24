@@ -118,6 +118,7 @@ final class LocalHostService: @unchecked Sendable {
     private let udsClient: UnixSocketClient
 
     static func perform(_ action: HostAction) throws -> HostSnapshot {
+        try requireLocalHostSupport()
         serviceLock.lock()
         defer { serviceLock.unlock() }
         let service = try LocalHostService()
@@ -179,7 +180,17 @@ final class LocalHostService: @unchecked Sendable {
             .appendingPathComponent(".sky", isDirectory: true)
     }
 
-    static func makeUDSClient() -> UnixSocketClient {
+    private static func requireLocalHostSupport() throws {
+        guard SkyAppVariant.current.supportsLocalHost else {
+            throw HostServiceError.service(
+                code: "local_host_unavailable",
+                message: "개발용 앱에서는 로컬 호스트를 관리할 수 없습니다."
+            )
+        }
+    }
+
+    static func makeUDSClient() throws -> UnixSocketClient {
+        try requireLocalHostSupport()
         let socketPath = resolveSkyHomeURL()
             .appendingPathComponent("run", isDirectory: true)
             .appendingPathComponent("skyd.sock", isDirectory: false)

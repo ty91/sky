@@ -156,15 +156,17 @@ private struct ConnectionsSettingsSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                SkySectionHeader(title: "로컬 호스트")
-                LocalHostControlCard(
-                    hostModel: hostModel,
-                    isActiveRole: model.role == .host,
-                    onActivate: {
-                        model.activateLocalHost()
-                    }
-                )
+            if SkyAppVariant.current.supportsLocalHost {
+                VStack(alignment: .leading, spacing: 8) {
+                    SkySectionHeader(title: "로컬 호스트")
+                    LocalHostControlCard(
+                        hostModel: hostModel,
+                        isActiveRole: model.role == .host,
+                        onActivate: {
+                            model.activateLocalHost()
+                        }
+                    )
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {

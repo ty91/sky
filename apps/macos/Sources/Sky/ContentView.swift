@@ -356,7 +356,7 @@ struct ContentView: View {
 
                     InlineRemotePairingCard(
                         model: model,
-                        initialEndpoint: store.currentProfile?.endpoint ?? "",
+                        initialEndpoint: store.currentProfile?.endpoint ?? SkyAppVariant.current.defaultEndpoint,
                         onSwitchToLocalHost: {
                             model.activateLocalHost()
                         }
@@ -568,10 +568,12 @@ private struct InlineRemotePairingCard: View {
             }
 
             HStack {
-                Button("이 Mac을 호스트로 사용") {
-                    onSwitchToLocalHost()
+                if SkyAppVariant.current.supportsLocalHost {
+                    Button("이 Mac을 호스트로 사용") {
+                        onSwitchToLocalHost()
+                    }
+                    .buttonStyle(SkyPillButtonStyle())
                 }
-                .buttonStyle(SkyPillButtonStyle())
 
                 Spacer()
 

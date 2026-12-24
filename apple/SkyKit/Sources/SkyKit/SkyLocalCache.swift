@@ -34,7 +34,7 @@ public actor SkyLocalCache {
                 in: .userDomainMask
             ).first ?? FileManager.default.temporaryDirectory
             self.baseDirectory = appSupport
-                .appendingPathComponent("Sky", isDirectory: true)
+                .appendingPathComponent(SkyAppVariant.current.displayName, isDirectory: true)
                 .appendingPathComponent("cache", isDirectory: true)
         }
         self.maxCachedConversations = maxCachedConversations

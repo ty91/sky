@@ -2018,6 +2018,37 @@ final class SkyKitTests: XCTestCase {
         )
     }
 
+    func testAppVariantSeparatesDevelopmentState() {
+        XCTAssertEqual(SkyAppVariant(bundleIdentifier: "com.jakdo.sky"), .production)
+        XCTAssertEqual(SkyAppVariant(bundleIdentifier: "com.jakdo.sky.ios"), .production)
+        XCTAssertEqual(SkyAppVariant(bundleIdentifier: "com.jakdo.sky.dev"), .development)
+        XCTAssertEqual(SkyAppVariant(bundleIdentifier: nil), .development)
+        XCTAssertTrue(SkyAppVariant.production.supportsLocalHost)
+        XCTAssertFalse(SkyAppVariant.development.supportsLocalHost)
+        XCTAssertEqual(SkyAppVariant.production.displayName, "Sky")
+        XCTAssertEqual(SkyAppVariant.development.displayName, "Sky Dev")
+        XCTAssertTrue(SkyAppVariant.production.makeSecretStore() is KeychainSecretStore)
+        XCTAssertTrue(SkyAppVariant.development.makeSecretStore() is FileSecretStore)
+    }
+
+    func testFileSecretStorePersistsPrivately() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sky-secrets-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("credentials.json")
+        try FileSecretStore(fileURL: fileURL).set(key: "host", value: "token")
+
+        let reopened = FileSecretStore(fileURL: fileURL)
+        XCTAssertEqual(try reopened.get(key: "host"), "token")
+        let file = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let parent = try FileManager.default.attributesOfItem(atPath: directory.path)
+        XCTAssertEqual((file[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual((parent[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        try reopened.delete(key: "host")
+        XCTAssertNil(try reopened.get(key: "host"))
+    }
+
     func testDecodeModelCatalogSnapshotAndCompatibility() throws {
         let liveJSON = """
         {

@@ -250,22 +250,26 @@ struct HostSwitcherPopover: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 4)
 
-            hostOptionRow(
-                icon: "desktopcomputer",
-                title: Host.current().localizedName ?? "이 Mac",
-                subtitle: localSubtitle,
-                dotColor: localDotColor,
-                isSelected: model.role == .host
-            ) {
-                model.activateLocalHost()
-                onDismiss()
+            if SkyAppVariant.current.supportsLocalHost {
+                hostOptionRow(
+                    icon: "desktopcomputer",
+                    title: Host.current().localizedName ?? "이 Mac",
+                    subtitle: localSubtitle,
+                    dotColor: localDotColor,
+                    isSelected: model.role == .host
+                ) {
+                    model.activateLocalHost()
+                    onDismiss()
+                }
             }
 
             if !store.savedProfiles.isEmpty {
-                Rectangle()
-                    .fill(SkyPalette.hairline)
-                    .frame(height: 1)
-                    .padding(.vertical, 3)
+                if SkyAppVariant.current.supportsLocalHost {
+                    Rectangle()
+                        .fill(SkyPalette.hairline)
+                        .frame(height: 1)
+                        .padding(.vertical, 3)
+                }
 
                 ForEach(store.savedProfiles) { profile in
                     let isSelected = model.role == .remote && store.currentProfile?.id == profile.id
@@ -406,7 +410,7 @@ struct AddRemoteHostSheet: View {
     @ObservedObject var store: SkyAppStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var endpoint: String = ""
+    @State private var endpoint: String = SkyAppVariant.current.defaultEndpoint
     @State private var code: String = ""
     @State private var isSubmitting = false
     @State private var errorMessage: String?

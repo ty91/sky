@@ -50,7 +50,7 @@ final class HostServiceModel: ObservableObject {
         if !hasLoadedBuildInfo {
             loadBuildInfo()
         }
-        if snapshot == nil && !isBusy {
+        if SkyAppVariant.current.supportsLocalHost && snapshot == nil && !isBusy {
             Task {
                 await perform(.status)
             }

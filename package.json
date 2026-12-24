@@ -4,7 +4,9 @@
   "description": "Standalone personal AI host and native Apple apps",
   "type": "module",
   "scripts": {
-    "dev": "pnpm --filter @ty91/sky dev",
+    "dev": "node scripts/dev.mjs host",
+    "dev:cli": "node scripts/dev.mjs cli",
+    "dev:app": "node scripts/dev.mjs app",
     "clean": "pnpm -r run clean && node --eval \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "pnpm clean && pnpm -r run build",
     "build:standalone": "bun run scripts/build-standalone.mjs",

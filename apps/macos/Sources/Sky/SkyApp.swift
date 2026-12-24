@@ -37,7 +37,7 @@ final class SkyDesktopModel: ObservableObject {
     let notifications: LocalNotificationManager
 
     private let roleStore = SkyAppRoleStore()
-    private let localSecretStore = KeychainSecretStore()
+    private let localSecretStore = SkyAppVariant.current.makeSecretStore()
     private static let localTokenKey = "sky.host.localBearerToken"
 
     private var cancellables: Set<AnyCancellable> = []
@@ -48,7 +48,7 @@ final class SkyDesktopModel: ObservableObject {
         self.store = SkyAppStore()
         self.hostModel = HostServiceModel()
         self.notifications = LocalNotificationManager()
-        self.role = roleStore.load()
+        self.role = SkyAppVariant.current.supportsLocalHost ? roleStore.load() : .remote
 
         store.onTurnCompletedNotification = { [weak notifications] conversation, message in
             notifications?.notifyTurnCompleted(conversation: conversation, message: message)
@@ -145,7 +145,7 @@ final class SkyDesktopModel: ObservableObject {
     }
 
     func selectRole(_ newRole: SkyAppRole) {
-        if role == newRole {
+        if role == newRole || (newRole == .host && !SkyAppVariant.current.supportsLocalHost) {
             return
         }
         store.disconnect()
@@ -681,7 +681,7 @@ struct SkyApp: App {
     @StateObject private var desktopModel = SkyDesktopModel()
 
     var body: some Scene {
-        Window("Sky", id: "main") {
+        Window(SkyAppVariant.current.displayName, id: "main") {
             ContentView(
                 model: desktopModel,
                 store: desktopModel.store,

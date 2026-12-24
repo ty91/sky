@@ -128,7 +128,7 @@ public final class SkyConnectionProfileStore: @unchecked Sendable {
 
     public init(
         defaults: UserDefaults = .standard,
-        secretStore: any SkySecretStore = KeychainSecretStore(),
+        secretStore: any SkySecretStore = SkyAppVariant.current.makeSecretStore(),
         storageKey: String = "dev.ty91.sky.connectionProfile",
         savedProfilesKey: String = "dev.ty91.sky.savedConnectionProfiles"
     ) {

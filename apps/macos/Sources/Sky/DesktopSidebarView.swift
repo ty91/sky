@@ -92,7 +92,7 @@ struct DesktopSidebarView: View {
     private var workspaceSidebarContent: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text("Sky")
+                Text(SkyAppVariant.current.displayName)
                     .font(.system(size: 21, weight: .bold))
                     .foregroundStyle(SkyPalette.primaryInk)
 
