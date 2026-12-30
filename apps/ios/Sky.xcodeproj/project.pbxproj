@@ -14,6 +14,7 @@
 		A10000040000000000000007 /* MobileMemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000007 /* MobileMemoryView.swift */; };
 		A10000040000000000000008 /* MobileRoutinesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000008 /* MobileRoutinesView.swift */; };
 		A10000040000000000000009 /* MobileSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000009 /* MobileSearchView.swift */; };
+		A10000040000000000000010 /* MobileNotificationDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000010 /* MobileNotificationDelegate.swift */; };
 
 		A10000030000000000000001 /* Sky.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sky.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000002 /* SkyiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyiOSApp.swift; sourceTree = "<group>"; };
@@ -24,6 +25,8 @@
 		A10000030000000000000007 /* MobileMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileMemoryView.swift; sourceTree = "<group>"; };
 		A10000030000000000000008 /* MobileRoutinesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRoutinesView.swift; sourceTree = "<group>"; };
 		A10000030000000000000009 /* MobileSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSearchView.swift; sourceTree = "<group>"; };
+		A10000030000000000000010 /* MobileNotificationDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileNotificationDelegate.swift; sourceTree = "<group>"; };
+		A10000030000000000000011 /* Sky.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sky.entitlements; sourceTree = "<group>"; };
 
 		A10000060000000000000002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
@@ -39,6 +42,7 @@
 			children = (
 				A10000020000000000000002 /* Sources */,
 				A10000030000000000000003 /* Info.plist */,
+				A10000030000000000000011 /* Sky.entitlements */,
 				A10000020000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -53,6 +57,7 @@
 				A10000030000000000000007 /* MobileMemoryView.swift */,
 				A10000030000000000000008 /* MobileRoutinesView.swift */,
 				A10000030000000000000009 /* MobileSearchView.swift */,
+				A10000030000000000000010 /* MobileNotificationDelegate.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -133,6 +138,7 @@
 				A10000040000000000000007 /* MobileMemoryView.swift in Sources */,
 				A10000040000000000000008 /* MobileRoutinesView.swift in Sources */,
 				A10000040000000000000009 /* MobileSearchView.swift in Sources */,
+				A10000040000000000000010 /* MobileNotificationDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -192,9 +198,10 @@
 		A10000080000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Sky.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = RY355N72WN;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -213,9 +220,10 @@
 		A10000080000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Sky.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = RY355N72WN;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;

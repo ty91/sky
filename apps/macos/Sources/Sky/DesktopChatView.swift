@@ -144,6 +144,7 @@ struct DesktopChatView: View {
                 }
             }
         }
+        .tracksConversationVisibility(store: store, conversationId: conversationId)
         .onChange(of: target) { _ in
             clearQueuedEditState(restoreStash: false)
             didPromoteRecently = false

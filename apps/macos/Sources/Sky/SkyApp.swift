@@ -53,6 +53,10 @@ final class SkyDesktopModel: ObservableObject {
         store.onTurnCompletedNotification = { [weak notifications] conversation, message in
             notifications?.notifyTurnCompleted(conversation: conversation, message: message)
         }
+        store.isUserPresent = {
+            guard NSApp.isActive, let anyInput = CGEventType(rawValue: ~0) else { return false }
+            return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) < 60
+        }
 
         store.$connectionState
             .sink { [weak self] state in

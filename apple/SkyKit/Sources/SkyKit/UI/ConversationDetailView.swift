@@ -251,6 +251,7 @@ public struct ConversationDetailView: View {
                 scrollToBottom(proxy, animated: false)
             }
         }
+        .tracksConversationVisibility(store: store, conversationId: conversationId)
         .navigationTitle(displayTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

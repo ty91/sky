@@ -47,6 +47,7 @@ public final class SkyAppStore: ObservableObject {
     @Published public private(set) var savedProfiles: [SkyConnectionProfile] = []
 
     public var onTurnCompletedNotification: ((ConversationSummary, ChatMessage) -> Void)?
+    public var isUserPresent: (() -> Bool)?
 
     private let client: any SkyHostClientProtocol
     private let profileStore: SkyConnectionProfileStore
@@ -73,6 +74,12 @@ public final class SkyAppStore: ObservableObject {
     private var subscribedThreadIds: Set<String> = []
     private var loadingModelCounts: [AgentBackend: Int] = [:]
     private var searchRequestGeneration: UInt64 = 0
+    private var pushRegistration: SkyPushRegistration?
+    private var visibleConversationCounts: [String: Int] = [:]
+    private var reportedVisibleIds: [String] = []
+    private var presenceRevision: Int64 = 0
+    private var hostSupportsPresence = true
+    private var presenceTask: Task<Void, Never>?
 
     public init(
         client: any SkyHostClientProtocol = SkyHostClient(),
@@ -192,7 +199,7 @@ public final class SkyAppStore: ObservableObject {
     public func forgetProfile(_ profile: SkyConnectionProfile) {
         let wasActive = currentProfile?.id == profile.id
         if wasActive {
-            disconnect()
+            closeConnection(unregisteringPush: true)
             resetWorkspaceState()
         }
         try? profileStore.removeProfile(id: profile.id)
@@ -292,12 +299,20 @@ public final class SkyAppStore: ObservableObject {
     }
 
     public func disconnect() {
+        closeConnection(unregisteringPush: false)
+    }
+
+    private func closeConnection(unregisteringPush: Bool) {
         generation &+= 1
         stopTransportTasks()
         let session = wsSession
+        let shouldUnregisterPush = unregisteringPush && pushRegistration != nil
         wsSession = nil
         if let session {
             Task {
+                if shouldUnregisterPush {
+                    _ = try? await session.sendCommand("unregister_push_token", payload: [:])
+                }
                 await session.disconnect()
             }
         }
@@ -314,7 +329,7 @@ public final class SkyAppStore: ObservableObject {
     }
 
     public func disconnectAndForgetProfile() {
-        disconnect()
+        closeConnection(unregisteringPush: true)
         try? profileStore.clear()
         currentProfile = profileStore.loadProfile()
         savedProfiles = profileStore.loadAllProfiles()
@@ -361,6 +376,72 @@ public final class SkyAppStore: ObservableObject {
             return
         }
         await triggerImmediateReconnect()
+    }
+
+    public func setPushRegistration(_ registration: SkyPushRegistration) async {
+        pushRegistration = registration
+        await sendPushRegistration()
+    }
+
+    public func conversationDidAppear(_ conversationId: String) {
+        visibleConversationCounts[conversationId, default: 0] += 1
+        refreshPresence()
+    }
+
+    public func conversationDidDisappear(_ conversationId: String) {
+        let remaining = (visibleConversationCounts[conversationId] ?? 0) - 1
+        visibleConversationCounts[conversationId] = remaining > 0 ? remaining : nil
+        refreshPresence()
+    }
+
+    public func isConversationVisible(_ conversationId: String) -> Bool {
+        visibleConversationCounts[conversationId] != nil
+    }
+
+    public func refreshPresence() {
+        guard isConnected, hostSupportsPresence, let session = wsSession else { return }
+        let visibleIds = isUserPresent?() == true ? visibleConversationCounts.keys.sorted() : []
+        guard !visibleIds.isEmpty || !reportedVisibleIds.isEmpty else { return }
+        reportedVisibleIds = visibleIds
+        presenceRevision += 1
+        let payload: [String: JSONValue] = [
+            "conversationIds": .array(visibleIds.map { .string($0) }),
+            "revision": .int(presenceRevision),
+        ]
+        Task { [weak self] in
+            do {
+                _ = try await session.sendCommand("set_presence", payload: payload)
+            } catch SkyClientError.remoteError(code: "unknown_command", message: _) {
+                self?.hostSupportsPresence = false
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func sendPushRegistration() async {
+        guard isConnected, let session = wsSession, let pushRegistration else { return }
+        _ = try? await session.sendCommand(
+            "register_push_token",
+            payload: [
+                "token": .string(pushRegistration.token),
+                "environment": .string(pushRegistration.environment.rawValue),
+            ]
+        )
+    }
+
+    private func startPresenceLoop(generation activeGeneration: UInt64) {
+        presenceTask?.cancel()
+        reportedVisibleIds = []
+        presenceRevision = 0
+        hostSupportsPresence = true
+        presenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.generation == activeGeneration else { return }
+                self.refreshPresence()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
     }
 
     public func subscribeThread(conversationId: String) async {
@@ -1003,6 +1084,10 @@ public final class SkyAppStore: ObservableObject {
                 magicDnsName: daemonStatus?.host?.magicDnsName
             )
             connectionState = .connected(identity)
+            startPresenceLoop(generation: generation)
+            Task { [weak self] in
+                await self?.sendPushRegistration()
+            }
             if conversations.isEmpty {
                 Task { [weak self] in
                     await self?.hydrateFromCache(hostId: hostId)
@@ -1366,6 +1451,8 @@ public final class SkyAppStore: ObservableObject {
         guard activeGeneration == generation else { return }
         livenessTask?.cancel()
         livenessTask = nil
+        presenceTask?.cancel()
+        presenceTask = nil
         wsSession = nil
         pendingThreadSubscriptions = [:]
 
@@ -1448,6 +1535,8 @@ public final class SkyAppStore: ObservableObject {
         reconnectTask = nil
         livenessTask?.cancel()
         livenessTask = nil
+        presenceTask?.cancel()
+        presenceTask = nil
     }
 
     private func sendSubscribeThread(conversationId: String, afterSeq: Int?) async {

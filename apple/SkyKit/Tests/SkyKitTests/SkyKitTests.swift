@@ -2232,6 +2232,119 @@ final class SkyKitTests: XCTestCase {
         XCTAssertTrue(store.modelCatalogs.isEmpty)
         XCTAssertTrue(store.loadingModelBackends.isEmpty)
     }
+
+    func testPushEnvironmentReadsProvisioningProfile() {
+        func profile(_ value: String) -> Data {
+            Data([0xFF, 0x30]) + Data("<key>aps-environment</key>\n\t<string>\(value)</string>".utf8)
+        }
+        XCTAssertEqual(SkyPushEnvironment(provisioningProfile: profile("development")), .sandbox)
+        XCTAssertEqual(SkyPushEnvironment(provisioningProfile: profile("production")), .production)
+        XCTAssertEqual(SkyPushEnvironment(provisioningProfile: nil), .production)
+    }
+
+    func testNotificationRouteRequiresHostAndConversation() {
+        let route = SkyNotificationRoute(userInfo: [
+            "aps": ["alert": "hi"],
+            "hostId": "host-1",
+            "conversationId": "side-1",
+            "conversationKind": "side",
+        ])
+        XCTAssertEqual(route?.hostId, "host-1")
+        XCTAssertEqual(route?.conversationId, "side-1")
+        XCTAssertEqual(route?.isMainConversation, false)
+        XCTAssertNil(SkyNotificationRoute(userInfo: ["hostId": "host-1"]))
+    }
+
+    @MainActor
+    func testPushRegistrationAndPresenceFollowConnectionAndVisibility() async throws {
+        let recorder = MockCommandRecorder()
+        let session = MockWebSocketSession { command, payload in
+            await recorder.record(command: command, payload: payload)
+            return .object([:])
+        }
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+        var isPresent = true
+        store.isUserPresent = { isPresent }
+        store.conversationDidAppear("main")
+        await store.setPushRegistration(
+            SkyPushRegistration(deviceToken: Data([0x0A, 0xFF]), environment: .sandbox)
+        )
+        let beforeConnection = await recorder.all()
+        XCTAssertTrue(beforeConnection.isEmpty)
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 0
+        ))
+        try await Task.sleep(for: .milliseconds(40))
+        store.conversationDidAppear("side-1")
+        try await Task.sleep(for: .milliseconds(20))
+        isPresent = false
+        store.refreshPresence()
+        store.refreshPresence()
+        try await Task.sleep(for: .milliseconds(20))
+        store.disconnectAndForgetProfile()
+        try await Task.sleep(for: .milliseconds(20))
+
+        let commands = await recorder.all()
+        let registration = commands.first { $0.0 == "register_push_token" }?.1
+        XCTAssertEqual(registration, ["token": .string("0aff"), "environment": .string("sandbox")])
+        XCTAssertEqual(
+            commands.filter { $0.0 == "set_presence" }.map(\.1),
+            [
+                ["conversationIds": .array([.string("main")]), "revision": .int(1)],
+                [
+                    "conversationIds": .array([.string("main"), .string("side-1")]),
+                    "revision": .int(2),
+                ],
+                ["conversationIds": .array([]), "revision": .int(3)],
+            ]
+        )
+        XCTAssertEqual(commands.last?.0, "unregister_push_token")
+        XCTAssertTrue(store.isConversationVisible("main"))
+        store.conversationDidDisappear("main")
+        XCTAssertFalse(store.isConversationVisible("main"))
+    }
+
+    @MainActor
+    func testPresenceStopsWithoutErrorsWhenHostDoesNotSupportIt() async throws {
+        let recorder = MockCommandRecorder()
+        let session = MockWebSocketSession { command, payload in
+            await recorder.record(command: command, payload: payload)
+            throw SkyClientError.remoteError(code: "unknown_command", message: nil)
+        }
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in session }
+        let store = SkyAppStore(client: client, localCache: nil)
+        store.isUserPresent = { true }
+        await store.setPushRegistration(
+            SkyPushRegistration(deviceToken: Data([0x01]), environment: .production)
+        )
+        store.conversationDidAppear("main")
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await session.yield(.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.6.0",
+            deviceId: "dev-1",
+            latestSeq: 0
+        ))
+        try await Task.sleep(for: .milliseconds(40))
+        store.refreshPresence()
+        try await Task.sleep(for: .milliseconds(20))
+
+        let presenceCommands = await recorder.all().filter { $0.0 == "set_presence" }
+        XCTAssertEqual(presenceCommands.count, 1)
+        XCTAssertNil(store.lastError)
+    }
 }
 
 private actor MockCommandRecorder {

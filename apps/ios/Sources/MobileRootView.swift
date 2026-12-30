@@ -28,6 +28,7 @@ private enum MobileActiveSheet: String, Identifiable {
 
 struct MobileRootView: View {
     @ObservedObject var store: SkyAppStore
+    @ObservedObject var notifications: MobileNotificationDelegate
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selectedDestination: MobileDestination = .main
@@ -199,6 +200,13 @@ struct MobileRootView: View {
             if case .sideChat(let id) = compactPath.last, !validIds.contains(id) {
                 compactPath = []
             }
+            openPendingNotification()
+        }
+        .onChange(of: notifications.pendingRoute) { _ in
+            openPendingNotification()
+        }
+        .onAppear {
+            openPendingNotification()
         }
     }
 
@@ -323,7 +331,34 @@ struct MobileRootView: View {
         }
     }
 
+    private func openPendingNotification() {
+        guard let route = notifications.pendingRoute else { return }
+        if let current = store.currentProfile, current.hostId != route.hostId {
+            guard let profile = store.savedProfiles.first(where: { $0.hostId == route.hostId }) else {
+                notifications.pendingRoute = nil
+                return
+            }
+            Task {
+                await store.connectProfile(profile)
+                if store.currentProfile?.hostId == route.hostId {
+                    openPendingNotification()
+                } else {
+                    notifications.pendingRoute = nil
+                }
+            }
+            return
+        }
+        if route.isMainConversation {
+            activeSheet = nil
+            navigate(to: .main)
+        } else if store.conversations.contains(where: { $0.id == route.conversationId }) {
+            activeSheet = nil
+            navigate(to: .sideChat(route.conversationId))
+        }
+    }
+
     private func navigate(to destination: MobileDestination) {
+        notifications.pendingRoute = nil
         selectedDestination = destination
 
         switch destination {
