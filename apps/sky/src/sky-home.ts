@@ -27,6 +27,7 @@ export type SkyHome = Readonly<{
   attachmentsDir: string;
   memoryCursorFile: string;
   maintenanceStateFile: string;
+  pushFile: string;
   workspaceDir: string;
   agyDir: string;
   source: 'default' | 'override';
@@ -229,6 +230,7 @@ export function prepareSkyHome(home: SkyHome): void {
     home.databaseShmFile,
     home.memoryCursorFile,
     home.maintenanceStateFile,
+    home.pushFile,
   ]) {
     ensurePrivateFile(file);
   }
@@ -270,6 +272,7 @@ export function createSkyHome(options: CreateSkyHomeOptions = {}): SkyHome {
     attachmentsDir: path.join(rootDir, 'attachments'),
     memoryCursorFile: path.join(rootDir, 'memory-cursors.json'),
     maintenanceStateFile: path.join(rootDir, 'maintenance-state.json'),
+    pushFile: path.join(rootDir, 'push.json'),
     workspaceDir: path.join(rootDir, 'workspace'),
     agyDir: path.join(rootDir, 'agy'),
     source,

@@ -52,6 +52,29 @@ sky pair --json
 
 페어링된 기기 목록 확인과 접근 폐기는 네이티브 앱의 운영 시트 또는 로컬 UDS(`/host/devices`)에서 수행합니다. 기기를 폐기하면 해당 기기의 활성 WebSocket 연결이 즉시 종료되고 이후 요청이 거부됩니다.
 
+## iOS 푸시 알림
+
+`skyd`는 에이전트 메시지가 확정되면 Apple Push Notification service(APNs)로 직접 알림을 보냅니다. 별도 릴레이 서버나 외부에서 들어오는 포트는 필요 없으며, 호스트에서 `api.push.apple.com`과 `api.sandbox.push.apple.com`의 443 포트로 나가는 연결만 필요합니다.
+
+호스트에서 APNs 인증 키(`.p8`)를 한 번 등록합니다.
+
+```bash
+sky push configure --key-file AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX
+sky push status
+sky push test
+sky push remove
+```
+
+`--key-file -`는 표준 입력에서 키를 읽습니다. 키는 Sky home의 `push.json`에 mode `0600`으로 저장되며 데몬을 재시작하지 않아도 적용됩니다. iOS 앱은 호스트에 연결한 뒤 알림 권한을 요청하고, 연결할 때마다 기기 token을 등록합니다. `sky push test`는 데몬이 실행 중이고 등록된 기기가 있어야 합니다.
+
+- **알림 대상**: 완료된 답변, 리마인더, 백그라운드 작업 완료, 주간 체크인, 답변 실패와 리마인더 실패를 알립니다. 사용자가 중단한 턴과 사이드챗 승격은 알리지 않습니다.
+- **보고 있는 대화**: iOS 또는 macOS 앱에서 해당 대화를 보고 있으면 알림을 보류하고, 앱이 계속 응답하면 폐기합니다. 앱의 신호가 25초 동안 없거나 연결이 끊기면 보류한 알림을 보냅니다. macOS 앱은 최근 60초 안에 입력이 있을 때만 보고 있는 것으로 판단합니다.
+- **내용**: 대화 제목과 본문 앞 160자가 Apple 서버를 거쳐 전달됩니다.
+- **실패 처리**: 일시적인 오류는 최대 3회 재시도하고, APNs가 거부한 기기 token은 삭제합니다. 결과는 `sky logs`의 `push` scope에서 확인합니다.
+- **해제**: 기기를 폐기하거나 앱에서 호스트 연결을 해제하면 token도 삭제됩니다.
+
+Xcode로 설치한 앱은 sandbox, TestFlight와 App Store 앱은 production 환경을 사용하며 앱이 자동으로 판별합니다.
+
 ## 설치와 업데이트
 
 설치 스크립트는 최신 release의 Apple Silicon macOS artifact와 checksum을 내려받아 검증한 뒤 `~/.local/bin/sky`와 같은 executable을 가리키는 `~/.local/bin/skyd` symlink를 설치합니다. `~/.local/bin`이 PATH에 없으면 추가 방법을 출력합니다. LaunchAgent는 `sky service install`이 소유합니다.

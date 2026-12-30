@@ -4,6 +4,7 @@ import type { HostEventBus } from '../conversation/events.js';
 import type { ConversationService } from '../conversation/service.js';
 import { MainConversationProtectedError, UnknownConversationError } from '../conversation/store.js';
 import { closeHttpServer, trackHttpSockets, type HttpSocketTracker } from '../http-close.js';
+import type { PushPresence } from '../push/notifier.js';
 import { ControlError, type DaemonControl } from './control.js';
 import type { HostAuthStore } from './host-auth.js';
 import {
@@ -49,6 +50,7 @@ export type StartHostHttpServerOptions = {
   interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
   detectMagicDnsName?: () => Promise<string | null>;
   onBindWarning?: (host: string, error: unknown) => void;
+  pushPresence?: PushPresence;
 };
 
 export type HostHttpServer = {
@@ -212,6 +214,7 @@ export async function startHostHttpServer(
     eventBus: options.eventBus,
     getHostIdentity: identity,
     getConversationService: options.getConversationService,
+    pushPresence: options.pushPresence,
   });
 
   const handleRequest = async (

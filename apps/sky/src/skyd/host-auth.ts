@@ -6,6 +6,7 @@ import {
   secureSqliteFiles,
   type SkyHome,
 } from '../sky-home.js';
+import type { PushEnvironment, PushTarget } from '../push/apns.js';
 import type {
   DevicePlatform,
   PairedDevice,
@@ -50,6 +51,10 @@ export type HostAuthStore = {
   authenticateBearer(token: string): PairedDevice | undefined;
   listDevices(): PairedDevice[];
   revokeDevice(deviceId: string): boolean;
+  setPushToken(deviceId: string, token: string, environment: PushEnvironment): boolean;
+  clearPushToken(deviceId: string): boolean;
+  removePushToken(token: string): void;
+  listPushTargets(): PushTarget[];
   close(): void;
 };
 
@@ -123,6 +128,13 @@ function ensureDevicesTable(db: DatabaseSync): void {
       revoked_at   INTEGER
     )
   `);
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(devices)').all() as { name: string }[]).map((row) => row.name),
+  );
+  if (!columns.has('push_token')) db.exec('ALTER TABLE devices ADD COLUMN push_token TEXT');
+  if (!columns.has('push_environment')) {
+    db.exec('ALTER TABLE devices ADD COLUMN push_environment TEXT');
+  }
 }
 
 type AuthStatements = {
@@ -131,6 +143,10 @@ type AuthStatements = {
   updateLastSeen: StatementSync;
   listActiveDevices: StatementSync;
   revokeDevice: StatementSync;
+  setPushToken: StatementSync;
+  clearPushToken: StatementSync;
+  removePushToken: StatementSync;
+  listPushTargets: StatementSync;
 };
 
 export function openHostAuthStore(
@@ -161,8 +177,23 @@ export function openHostAuthStore(
       ORDER BY created_at DESC, id ASC
     `),
     revokeDevice: db.prepare(
-      'UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+      'UPDATE devices SET revoked_at = ?, push_token = NULL, push_environment = NULL WHERE id = ? AND revoked_at IS NULL',
     ),
+    setPushToken: db.prepare(
+      'UPDATE devices SET push_token = ?, push_environment = ? WHERE id = ? AND revoked_at IS NULL',
+    ),
+    clearPushToken: db.prepare(
+      'UPDATE devices SET push_token = NULL, push_environment = NULL WHERE id = ? AND push_token IS NOT NULL',
+    ),
+    removePushToken: db.prepare(
+      'UPDATE devices SET push_token = NULL, push_environment = NULL WHERE push_token = ?',
+    ),
+    listPushTargets: db.prepare(`
+      SELECT id, push_token, push_environment
+      FROM devices
+      WHERE revoked_at IS NULL AND push_token IS NOT NULL AND push_environment IS NOT NULL
+      ORDER BY created_at ASC, id ASC
+    `),
   };
 
   const pairingCodes = new Map<string, PairingRecord>();
@@ -290,6 +321,34 @@ export function openHostAuthStore(
       if (!deviceId) return false;
       const result = statements.revokeDevice.run(now(), deviceId);
       return Number(result.changes) > 0;
+    },
+
+    setPushToken(deviceId, token, environment) {
+      const normalized = token.toLowerCase();
+      statements.removePushToken.run(normalized);
+      return Number(statements.setPushToken.run(normalized, environment, deviceId).changes) > 0;
+    },
+
+    clearPushToken(deviceId) {
+      return Number(statements.clearPushToken.run(deviceId).changes) > 0;
+    },
+
+    removePushToken(token) {
+      statements.removePushToken.run(token);
+    },
+
+    listPushTargets() {
+      return (
+        statements.listPushTargets.all() as {
+          id: string;
+          push_token: string;
+          push_environment: PushEnvironment;
+        }[]
+      ).map((row) => ({
+        deviceId: row.id,
+        token: row.push_token,
+        environment: row.push_environment,
+      }));
     },
 
     close() {

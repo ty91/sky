@@ -7,6 +7,7 @@ import { logsCommand } from './commands/logs.js';
 import { memoryCommand } from './commands/memory.js';
 import { operationCommand } from './commands/operation.js';
 import { pairCommand } from './commands/pair.js';
+import { pushCommand } from './commands/push.js';
 import { reflectCommand } from './commands/reflect.js';
 import { restartCommand } from './commands/restart.js';
 import { serviceCommand } from './commands/service.js';
@@ -36,6 +37,7 @@ export async function runSky(userArgs: readonly string[]): Promise<void> {
   program.addCommand(doctorCommand);
   program.addCommand(initCommand);
   program.addCommand(pairCommand);
+  program.addCommand(pushCommand);
   program.addCommand(importSlackDmCommand);
 
   await program.parseAsync(userArgs, { from: 'user' });

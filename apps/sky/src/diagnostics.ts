@@ -932,6 +932,7 @@ export async function runDiagnostics(
     ),
     inspectManagedPath('filesystem.settings', 'settings file', home.settingsFile, 'file', 0o600, true),
     inspectManagedPath('filesystem.secrets', 'secret store', home.secretsFile, 'file', 0o600, false),
+    inspectManagedPath('filesystem.push', 'push credentials', home.pushFile, 'file', 0o600, false),
     inspectManagedPath('filesystem.database', 'SQLite database', home.databaseFile, 'file', 0o600, false),
     inspectManagedPath('filesystem.database_wal', 'SQLite WAL', home.databaseWalFile, 'file', 0o600, false),
     inspectManagedPath('filesystem.database_shm', 'SQLite SHM', home.databaseShmFile, 'file', 0o600, false),

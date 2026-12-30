@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
@@ -17,6 +18,8 @@ import type {
   MemoryPolicy,
   MessageSearchScope,
 } from '../conversation/types.js';
+import type { PushEnvironment } from '../push/apns.js';
+import type { PushPresence } from '../push/notifier.js';
 import { ControlError, type DaemonControl } from './control.js';
 import type { HostAuthStore } from './host-auth.js';
 import {
@@ -57,12 +60,16 @@ const THREAD_EVENT_TYPES = new Set<HostEvent['type']>([
   'turn_failed',
 ]);
 
+const MAX_VISIBLE_CONVERSATIONS = 16;
+
 type ClientState = {
+  id: string;
   ws: WebSocket;
   device: PairedDevice;
   subscribedShell: boolean;
   subscribedThreads: Set<string>;
   logsAbort: AbortController | null;
+  presenceRevision: number;
 };
 
 type CommandErrorPayload = {
@@ -77,6 +84,7 @@ export type HostWebSocketHandlerOptions = {
   eventBus: HostEventBus;
   getHostIdentity: () => HostIdentity;
   getConversationService: () => ConversationService | undefined;
+  pushPresence?: PushPresence;
 };
 
 export type HostWebSocketHandler = {
@@ -182,6 +190,29 @@ function parseOptionalSearchScope(value: unknown): MessageSearchScope | undefine
   throw new ControlError('invalid_request', { field: 'scope' });
 }
 
+function parsePushToken(value: unknown): string {
+  if (typeof value !== 'string' || !/^(?:[0-9a-f]{2}){32,100}$/i.test(value)) {
+    throw new ControlError('invalid_request', { field: 'token' });
+  }
+  return value;
+}
+
+function parsePushEnvironment(value: unknown): PushEnvironment {
+  if (value === 'sandbox' || value === 'production') return value;
+  throw new ControlError('invalid_request', { field: 'environment' });
+}
+
+function parseVisibleConversations(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_VISIBLE_CONVERSATIONS ||
+    value.some((entry) => typeof entry !== 'string' || !entry.trim())
+  ) {
+    throw new ControlError('invalid_request', { field: 'conversationIds' });
+  }
+  return value as string[];
+}
+
 function toCommandError(error: unknown): CommandErrorPayload {
   if (error instanceof ControlError) {
     return {
@@ -237,7 +268,8 @@ function stopLogsSubscription(client: ClientState): void {
 export function createHostWebSocketHandler(
   options: HostWebSocketHandlerOptions,
 ): HostWebSocketHandler {
-  const { hostAuth, control, eventBus, getHostIdentity, getConversationService } = options;
+  const { hostAuth, control, eventBus, getHostIdentity, getConversationService, pushPresence } =
+    options;
   const wss = new WebSocketServer({ noServer: true });
   const clients = new Map<WebSocket, ClientState>();
   let closed = false;
@@ -255,6 +287,7 @@ export function createHostWebSocketHandler(
     if (!client) return;
     stopLogsSubscription(client);
     clients.delete(ws);
+    pushPresence?.clear(client.id);
   };
 
   const disconnectDevice = (deviceId: string): void => {
@@ -453,6 +486,7 @@ export function createHostWebSocketHandler(
   };
 
   const executeCommand = async (
+    client: ClientState,
     command: string,
     payload: Record<string, unknown>,
   ): Promise<unknown> => {
@@ -723,6 +757,29 @@ export function createHostWebSocketHandler(
         return { conversationId, seq };
       }
 
+      case 'set_presence': {
+        const conversationIds = parseVisibleConversations(payload.conversationIds);
+        const revision = parseOptionalNonNegativeInt(payload.revision, 'revision');
+        if (revision === undefined) {
+          throw new ControlError('invalid_request', { field: 'revision' });
+        }
+        const accepted = revision > client.presenceRevision;
+        if (accepted) {
+          client.presenceRevision = revision;
+          pushPresence?.update(client.id, conversationIds);
+        }
+        return { accepted };
+      }
+
+      case 'register_push_token': {
+        const token = parsePushToken(payload.token);
+        const environment = parsePushEnvironment(payload.environment);
+        return { registered: hostAuth.setPushToken(client.device.id, token, environment) };
+      }
+
+      case 'unregister_push_token':
+        return { unregistered: hostAuth.clearPushToken(client.device.id) };
+
       case 'get_status':
         return control.execute({ type: 'status' });
 
@@ -921,7 +978,7 @@ export function createHostWebSocketHandler(
           return;
         }
         try {
-          const result = await executeCommand(command, payload);
+          const result = await executeCommand(client, command, payload);
           sendJson(client.ws, {
             type: 'command_result',
             requestId,
@@ -966,11 +1023,13 @@ export function createHostWebSocketHandler(
       }
       wss.handleUpgrade(request, socket, head, (ws) => {
         const client: ClientState = {
+          id: randomUUID(),
           ws,
           device,
           subscribedShell: false,
           subscribedThreads: new Set(),
           logsAbort: null,
+          presenceRevision: 0,
         };
         clients.set(ws, client);
         ws.on('close', () => cleanupClient(ws));

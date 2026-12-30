@@ -25,6 +25,9 @@ import type {
   ConversationTurnResult,
   CreateConversationOptions,
 } from '../conversation/types.js';
+import { createApnsSender, type PushSender } from '../push/apns.js';
+import { readPushCredentials } from '../push/credentials.js';
+import { createPushNotifier } from '../push/notifier.js';
 import type { Settings } from '../settings.js';
 import {
   createSkyHome,
@@ -125,6 +128,7 @@ export type StartSkydOptions = {
         interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
         detectMagicDnsName?: () => Promise<string | null>;
       };
+  pushSender?: PushSender;
   connections?: Omit<ConnectionsOptions, 'homeDir'>;
   modelCatalog?: Omit<ModelCatalogOptions, 'homeDir' | 'skyHome'>;
   configurationEnv?: NodeJS.ProcessEnv;
@@ -257,6 +261,16 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
   let activeConfigurationRevision: number | null = null;
   let activeConfigurationIdentity: string | undefined;
   let runtime: BotRuntime | undefined;
+  const pushNotifier = createPushNotifier({
+    hostId,
+    eventBus,
+    sender: options.pushSender ?? createApnsSender(),
+    readCredentials: () => readPushCredentials(paths),
+    listTargets: () => hostAuth.listPushTargets(),
+    removeToken: (token) => hostAuth.removePushToken(token),
+    getConversation: (id) => runtime?.conversationService.getConversation(id),
+    log: (level, message) => logger.log(level, 'push', message),
+  });
   const configuration = createConfiguration(paths, { env: options.configurationEnv });
   const connections = createConnections(configuration, {
     homeDir: options.homeDir ?? os.homedir(),
@@ -522,6 +536,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
   try {
     controlServer = await startControlServer(paths.socketFile, control, tccValidation);
   } catch (error) {
+    await pushNotifier.close();
     hostAuth.close();
     scheduledJobStore.close();
     logger.log('error', 'control', error instanceof Error ? error.message : String(error));
@@ -543,6 +558,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
           status().runtime.state === 'ready' ? runtime?.conversationService : undefined,
         interfaces: hostApiOptions.interfaces,
         detectMagicDnsName: hostApiOptions.detectMagicDnsName,
+        pushPresence: pushNotifier.presence,
         onBindWarning: (bindHost, error) => {
           const reason = error instanceof Error ? error.message : String(error);
           logger.log('warn', 'host', `Host API could not bind to ${bindHost}: ${reason}`);
@@ -651,6 +667,7 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
       mutable.host = { ...mutable.host, state: 'stopped' };
     }
     await controlServer.close();
+    await pushNotifier.close();
     hostAuth.close();
     runtimeController.finish();
     logger.log('info', 'daemon', 'Daemon stopped.');

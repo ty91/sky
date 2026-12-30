@@ -86,5 +86,8 @@ curl --unix-socket "${SKY_HOME:-$HOME/.sky}/run/skyd.sock" http://localhost/host
 | 상태·설정·시크릿 | `get_status`, `get_configuration`, `patch_configuration`, `set_secret`, `delete_secret`, `get_prompts`, `get_diagnostics`, `request_restart`, `get_logs` |
 | 예약 작업 | `list_scheduled_jobs`, `cancel_scheduled_job` |
 | 기기·페어링 | `list_devices`, `revoke_device`, `create_pairing_code` |
+| 푸시 알림 | `register_push_token`, `unregister_push_token`, `set_presence` |
+
+`register_push_token`은 `{ token, environment }`(`environment`는 `sandbox` 또는 `production`)로 연결된 기기의 APNs token을 저장합니다. `set_presence`는 `{ conversationIds, revision }`으로 사용자가 현재 보고 있는 대화를 알립니다. `revision`은 연결마다 증가해야 하며 이전 값은 무시됩니다(`accepted: false`). 상태는 25초 뒤 만료되므로 대화를 보는 동안 주기적으로 갱신합니다.
 
 `send_message`는 선택적 `commandId`를 받아 네트워크 재전송 시 중복 실행을 방지합니다(`deduplicated: true`). 기기 토큰이 `revoke_device` 또는 UDS `DELETE /host/devices/:id`로 폐기되면 해당 기기의 활성 WebSocket 연결은 코드 `4001`(`device_revoked`)로 즉시 종료됩니다.

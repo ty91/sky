@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -1212,6 +1213,131 @@ test('Host WebSocket supports queue, edit, cancel, promote, and steer commands w
 
     clientA.ws.close();
     clientB.ws.close();
+  } finally {
+    await daemon.close();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('Host WebSocket registers push tokens and suppresses notifications while a conversation is visible', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'sky-host-push-'));
+  const { skyRoot } = await prepareConfiguredHome(homeDir);
+  const { privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'P-256',
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  await writeFile(
+    path.join(skyRoot, 'push.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      keyId: 'ABCDE12345',
+      teamId: 'TEAM123456',
+      topic: 'com.example.sky',
+      privateKey,
+    }),
+    { mode: 0o600 },
+  );
+  const sent = [];
+  const waiters = [];
+  const daemon = await startSkyd({
+    homeDir,
+    hostApi: { host: '127.0.0.1', port: 0, interfaces: {}, detectMagicDnsName: async () => null },
+    pushSender: {
+      async send(target, notification) {
+        sent.push({ target, notification });
+        waiters.splice(0).forEach((resolve) => resolve());
+        return { kind: 'delivered' };
+      },
+    },
+    runtimeDependencies: {
+      createSession: createFakeSessionFactory(async (prompt, emit) => {
+        const text = `reply:${prompt.match(/seen|away|dropped-connection/)[0]}`;
+        emit({ type: 'text_delta', delta: text });
+        emit({ type: 'assistant_message', text });
+        emit({ type: 'turn_end', text });
+      }),
+    },
+  });
+
+  try {
+    await waitForRuntimeReady(daemon);
+    const grant = await provisionHostLocalToken(daemon.paths.socketFile, { name: 'iPhone' });
+    const client = await connectWs(`ws://127.0.0.1:${daemon.hostApi.port}/v1/ws`, {
+      authorization: `Bearer ${grant.token}`,
+    });
+    await client.sendCommand('shell', 'get_status');
+    client.ws.send(JSON.stringify({ type: 'subscribe_shell' }));
+    const shell = await client.nextFrame((frame) => frame.type === 'shell_snapshot');
+    const conversationId = shell.mainConversation.id;
+    const token = 'ab'.repeat(32);
+
+    for (const payload of [
+      { token: 'not-hex', environment: 'sandbox' },
+      { token, environment: 'staging' },
+    ]) {
+      const rejected = await client.sendCommand('bad-token', 'register_push_token', payload);
+      assert.equal(rejected.error.code, 'invalid_request');
+    }
+    const registered = await client.sendCommand('register', 'register_push_token', {
+      token,
+      environment: 'sandbox',
+    });
+    assert.deepEqual(registered.result, { registered: true });
+
+    const runTurn = async (text) => {
+      const result = await client.sendCommand(`send-${text}`, 'send_message', { conversationId, text });
+      assert.equal(result.ok, true);
+      await client.nextFrame(
+        (frame) =>
+          frame.type === 'shell_event' &&
+          frame.event.type === 'turn_completed' &&
+          frame.event.message.content === `reply:${text}`,
+      );
+    };
+
+    const visible = await client.sendCommand('visible', 'set_presence', {
+      conversationIds: [conversationId],
+      revision: 2,
+    });
+    assert.deepEqual(visible.result, { accepted: true });
+    const stale = await client.sendCommand('stale', 'set_presence', {
+      conversationIds: [],
+      revision: 1,
+    });
+    assert.deepEqual(stale.result, { accepted: false });
+    await runTurn('seen');
+    await client.sendCommand('hidden', 'set_presence', { conversationIds: [], revision: 3 });
+    assert.deepEqual(sent, []);
+
+    await runTurn('away');
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].target, {
+      deviceId: grant.device.id,
+      token,
+      environment: 'sandbox',
+    });
+    assert.equal(sent[0].notification.body, 'reply:away');
+    assert.equal(sent[0].notification.hostId, grant.hostId);
+    assert.equal(sent[0].notification.conversationId, conversationId);
+
+    await client.sendCommand('visible-again', 'set_presence', {
+      conversationIds: [conversationId],
+      revision: 4,
+    });
+    await runTurn('dropped-connection');
+    assert.equal(sent.length, 1);
+    const delivered = new Promise((resolve) => waiters.push(resolve));
+    client.ws.terminate();
+    await delivered;
+    assert.equal(sent[1].notification.body, 'reply:dropped-connection');
+
+    const reconnected = await connectWs(`ws://127.0.0.1:${daemon.hostApi.port}/v1/ws`, {
+      authorization: `Bearer ${grant.token}`,
+    });
+    const unregistered = await reconnected.sendCommand('unregister', 'unregister_push_token');
+    assert.deepEqual(unregistered.result, { unregistered: true });
+    reconnected.ws.close();
   } finally {
     await daemon.close();
     await rm(homeDir, { recursive: true, force: true });

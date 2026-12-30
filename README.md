@@ -77,6 +77,7 @@ sky import-slack-dm
 | --- | --- |
 | `sky status` | 데몬, 호스트 API 바인딩, backend 상태 확인 |
 | `sky pair` | 원격 클라이언트용 일회용 페어링 코드 발급 |
+| `sky push` | iOS 푸시 알림용 APNs 키 등록, 상태 확인과 테스트 |
 | `sky import-slack-dm` | 기존 Slack DM 스레드를 로컬 대화 저장소로 일회성 가져오기 |
 | `sky logs --follow` | 실시간 로그 보기 |
 | `sky doctor` | 설치·설정·인증 metadata 진단 |
