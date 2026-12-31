@@ -32,14 +32,14 @@ git tag v<version>
 git push origin v<version>
 ```
 
-`Release Sky` workflow는 GitHub-hosted macOS arm64에서 CLI와 앱을 별도 job으로 빌드합니다. CLI job은 tag와 `package.json` version 일치, lint, typecheck, 전체 테스트, standalone 실행과 실제 LaunchAgent lifecycle, archive·checksum 계약을 검증합니다. macOS 앱 job은 순수 Swift 패키지(`apple/SkyKit`)와 `apps/macos`를 빌드·검사하고 Developer ID 서명, 격리된 내장 호스트 실행, Apple 공증·stapling·Gatekeeper 검증을 수행합니다. 인증 설정은 [CI 서명 가이드](macos-signing.md#github-actions-배포-인증)를 따릅니다.
+`Release Sky` workflow는 `mini`의 [self-hosted runner](#self-hosted-runner)에서 CLI와 앱을 별도 job으로 빌드합니다. CLI job은 tag와 `package.json` version 일치, lint, typecheck, 전체 테스트, standalone 실행, archive·checksum 계약을 검증합니다. 실제 LaunchAgent lifecycle은 `com.ty91.skyd` 서비스를 점유하므로 GitHub-hosted runner의 `launchd` job에서 검증합니다. macOS 앱 job은 순수 Swift 패키지(`apple/SkyKit`)와 `apps/macos`를 빌드·검사하고 Developer ID 서명, 격리된 내장 호스트 실행, Apple 공증·stapling·Gatekeeper 검증을 수행합니다. 인증 설정은 [CI 서명 가이드](macos-signing.md#github-actions-배포-인증)를 따릅니다.
 
-두 job이 모두 성공하면 checksum을 재검증하고 다음 네 파일을 하나의 GitHub Release에 발행합니다.
+세 job이 모두 성공하면 checksum을 재검증하고 다음 네 파일을 하나의 GitHub Release에 발행합니다.
 
 - `sky-<version>-darwin-arm64.tar.gz`와 `.tar.gz.sha256`
 - `Sky-<version>-darwin-arm64.zip`과 `.zip.sha256`
 
-발행 후 별도 job은 공개 앱 ZIP의 checksum·서명·공증·내장 호스트 실행을 검사합니다. CLI도 공개 release에서 install하고 낮은 version standalone을 `sky update`로 올린 뒤 service lifecycle과 `sky doctor`를 다시 검증합니다. 발행 후 검사 실패는 이미 공개된 Release를 자동 삭제하지 않으므로 해당 job을 진단하고 필요한 수정 버전을 배포합니다. 앱은 전체 번들로 교체하며 CLI의 `sky update`가 아닌 앱의 [모두 업데이트](operations.md#앱-업데이트)로 업데이트합니다. 같은 job이 낮은 version의 앱 번들을 공개 앱 ZIP으로 교체하는 업데이트도 검사합니다.
+발행 후 GitHub-hosted runner의 별도 job은 공개 앱 ZIP의 checksum·서명·공증·내장 호스트 실행을 검사합니다. CLI도 공개 release에서 install하고 낮은 version standalone을 `sky update`로 올린 뒤 service lifecycle과 `sky doctor`를 다시 검증합니다. 발행 후 검사 실패는 이미 공개된 Release를 자동 삭제하지 않으므로 해당 job을 진단하고 필요한 수정 버전을 배포합니다. 앱은 전체 번들로 교체하며 CLI의 `sky update`가 아닌 앱의 [모두 업데이트](operations.md#앱-업데이트)로 업데이트합니다. 같은 job이 낮은 version의 앱 번들을 공개 앱 ZIP으로 교체하는 업데이트도 검사합니다.
 
 태그 발행 전에는 `main`의 현재 버전으로 배포 빌드와 공증까지 검증할 수 있습니다. 이 실행은 Release를 생성하지 않고 Actions artifact를 7일 보관합니다.
 
@@ -52,6 +52,21 @@ Workflow 정의는 [release-package.yml](../.github/workflows/release-package.ym
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ty91/sky/main/install.sh | sh -s -- --version <version>
 ```
+
+## Self-hosted runner
+
+`mini`의 `~/Developer/runners/sky`에 `mini-sky` runner가 `sky-release` label로 등록되어 있고, 로그인 사용자의 LaunchAgent `actions.runner.ty91-sky.mini-sky`로 실행됩니다. 도구는 `mise.toml`의 version을 runner 전용 `_mise`에 설치하며 Xcode는 `mini`에 설치된 version을 사용합니다.
+
+```bash
+cd ~/Developer/runners/sky
+./svc.sh status
+./svc.sh stop
+./svc.sh start
+```
+
+공개 저장소의 runner이므로 `job-started.sh`가 `v*` tag push와 `main`의 수동 실행만 허용하고 나머지는 시작 단계에서 거부합니다. Pull request를 실행하는 workflow에는 `sky-release` label을 사용하지 않습니다.
+
+`mini`에서는 Sky가 실제로 실행 중이므로 `com.ty91.skyd`를 등록하거나 해제하는 검사는 이 runner로 옮기지 않습니다.
 
 ## 설치된 앱에 반영
 

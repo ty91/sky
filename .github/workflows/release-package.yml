@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   standalone:
-    runs-on: macos-15
+    runs-on: [self-hosted, sky-release]
     timeout-minutes: 40
     outputs:
       version: ${{ steps.release_assets.outputs.version }}
@@ -48,9 +48,6 @@ jobs:
       - name: Test standalone
         run: pnpm test:standalone
 
-      - name: Test standalone with launchd
-        run: pnpm test:launchd:standalone
-
       - name: Package standalone
         run: pnpm package:standalone
 
@@ -81,9 +78,25 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  launchd:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build standalone
+        run: pnpm build:standalone
+
+      - name: Test standalone with launchd
+        run: pnpm test:launchd:standalone
+
   macos:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: [self-hosted, sky-release]
     timeout-minutes: 75
     environment: desktop-release
     env:
@@ -172,7 +185,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: [standalone, macos]
+    needs: [standalone, launchd, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

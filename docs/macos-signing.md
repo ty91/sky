@@ -2,7 +2,7 @@
 
 [README](../README.md) · [배포](releasing.md)
 
-Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·공증한다. 로컬 수동 서명·배포에서도 상시 서명용 Keychain을 유지하지 않고, 실행 시마다 난수 암호의 임시 Keychain을 생성해 작업 직후 삭제한다. 설치 대상 Mac에는 서명용 개인 키를 상시 보관하지 않는다. 앱 업데이트는 이 서명의 Team ID와 bundle ID로 내려받은 앱을 검증하므로 둘 중 하나를 바꾸면 기존 설치에서 업데이트할 수 없다.
+Sky 배포물은 GitHub Actions에 연결된 `mini`의 [self-hosted runner](releasing.md#self-hosted-runner)에서 빌드·서명·공증한다. 로컬 수동 서명·배포에서도 상시 서명용 Keychain을 유지하지 않고, 실행 시마다 난수 암호의 임시 Keychain을 생성해 작업 직후 삭제한다. 설치 대상 Mac에는 서명용 개인 키를 상시 보관하지 않는다. 앱 업데이트는 이 서명의 Team ID와 bundle ID로 내려받은 앱을 검증하므로 둘 중 하나를 바꾸면 기존 설치에서 업데이트할 수 없다.
 
 ## GitHub Actions 배포 인증
 
@@ -28,7 +28,7 @@ Sky 배포물은 GitHub Actions의 macOS arm64 실행기에서 빌드·서명·�
 | --- | --- |
 | 개발자 팀 | Studio Jakdo |
 | Team ID | `RY355N72WN` |
-| 서명 환경 | GitHub-hosted macOS arm64 / 로컬 1Password 기반 임시 Keychain |
+| 서명 환경 | `mini` self-hosted runner / 로컬 1Password 기반 임시 Keychain |
 | 인증서 | `Developer ID Application: Studio Jakdo (RY355N72WN)` |
 | 인증서 종류 | Developer ID Application, G2 중간 인증 기관 |
 | 인증서 SHA-1 식별자 | `DA0731BD463A75EEA2D0B4876C053E917F3434F1` |
