@@ -1,6 +1,6 @@
 {
   "name": "@ty91/sky-workspace",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Standalone personal AI host and native Apple apps",
   "type": "module",
   "scripts": {
