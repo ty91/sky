@@ -38,6 +38,7 @@ struct DesktopComposerView: View {
     @State private var customModelDraft = ""
     @State private var isShowingHostPopover = false
     @State private var isDropTargeted = false
+    @State private var focusHandle = ComposerFocusHandle()
 
     private var activeBackend: AgentBackend? {
         store.daemonStatus?.agent.backend ?? store.configuration?.settings.agentBackend
@@ -201,6 +202,7 @@ struct DesktopComposerView: View {
                     placeholder: "메시지를 입력하세요",
                     isEditable: !isDisabled,
                     focusNonce: focusNonce,
+                    focusHandle: focusHandle,
                     onSubmit: { mode in
                         handleSubmit(mode: mode)
                     },
@@ -297,6 +299,7 @@ struct DesktopComposerView: View {
                     )
             )
             .shadow(color: Color.black.opacity(0.055), radius: 14, y: 4)
+            .background(ComposerFocusRegion(handle: focusHandle, isPrimary: !isCompact))
             .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
                 handleDroppedFiles(providers)
                 return true
@@ -535,6 +538,14 @@ private final class ComposerNSTextView: NSTextView {
         }
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            ComposerFocusMonitor.shared.didFocus(self)
+        }
+        return accepted
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !hasMarkedText(), !placeholderText.isEmpty else { return }
@@ -648,6 +659,7 @@ private struct SkyPromptTextView: NSViewRepresentable {
     let placeholder: String
     let isEditable: Bool
     let focusNonce: Int
+    let focusHandle: ComposerFocusHandle
     let onSubmit: (MessageDispatchMode) -> Void
     let onEscape: () -> Void
     let onPasteImage: (Data) -> Void
@@ -716,6 +728,7 @@ private struct SkyPromptTextView: NSViewRepresentable {
         )
         guard let textView = context.coordinator.textView else { return }
 
+        focusHandle.textView = textView
         textView.isEditable = isEditable
         textView.placeholderText = placeholder
         textView.placeholderColor = SkyPalette.tertiaryInkNSColor

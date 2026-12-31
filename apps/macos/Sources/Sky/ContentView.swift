@@ -215,6 +215,7 @@ struct ContentView: View {
                     }
 
                     detailCanvas
+                        .environment(\.isComposerObscured, !isInlineRightPanel && canShowRightPanel)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if isInlineRightPanel, canShowRightPanel, let mode = model.rightPanelMode {
