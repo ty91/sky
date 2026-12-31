@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   js:
-    runs-on: macos-15
+    runs-on: [self-hosted, sky-mini]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -34,7 +34,7 @@ jobs:
         run: pnpm test
 
   apple-native:
-    runs-on: macos-15
+    runs-on: [self-hosted, sky-mini]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
