@@ -62,6 +62,7 @@ public final class SkyAppStore: ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var livenessTask: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var reconnectError: String?
     private var reconnectDelaySeconds: Double = 0.5
     private struct PendingThreadSubscription {
         let id: UUID
@@ -1084,6 +1085,10 @@ public final class SkyAppStore: ObservableObject {
                 magicDnsName: daemonStatus?.host?.magicDnsName
             )
             connectionState = .connected(identity)
+            if let reconnectError, lastError == reconnectError {
+                lastError = nil
+            }
+            reconnectError = nil
             startPresenceLoop(generation: generation)
             Task { [weak self] in
                 await self?.sendPushRegistration()
@@ -1435,12 +1440,14 @@ public final class SkyAppStore: ObservableObject {
                 lastError = error.localizedDescription
                 connectionState = .error(error.localizedDescription)
             default:
+                reconnectError = error.localizedDescription
                 lastError = error.localizedDescription
                 connectionState = .error(error.localizedDescription)
                 scheduleReconnect(generation: activeGeneration)
             }
         } catch {
             guard activeGeneration == generation else { return }
+            reconnectError = error.localizedDescription
             lastError = error.localizedDescription
             connectionState = .error(error.localizedDescription)
             scheduleReconnect(generation: activeGeneration)
@@ -1467,6 +1474,7 @@ public final class SkyAppStore: ObservableObject {
             connectionState = .error(message)
             lastError = message
         case .networkError(let message):
+            reconnectError = message
             connectionState = .error(message)
             lastError = message
             scheduleReconnect(generation: activeGeneration)

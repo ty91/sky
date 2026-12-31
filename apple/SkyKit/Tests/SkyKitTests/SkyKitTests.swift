@@ -1756,6 +1756,37 @@ final class SkyKitTests: XCTestCase {
     }
 
     @MainActor
+    func testReconnectingClearsTheConnectionError() async throws {
+        let first = MockWebSocketSession()
+        let second = MockWebSocketSession()
+        let client = MockHostClient()
+        client.webSocketFactory = { _, _, _ in first }
+        let store = SkyAppStore(client: client, localCache: nil)
+        let hello = SkyServerFrame.hello(
+            protocolVersion: 1,
+            hostId: "host-1",
+            hostname: "mini.local",
+            productVersion: "0.7.0",
+            deviceId: "dev-1",
+            latestSeq: 0
+        )
+
+        await store.connect(endpoint: "http://127.0.0.1:4815", token: "tok-1")
+        await first.yield(hello)
+        try await Task.sleep(for: .milliseconds(30))
+        client.webSocketFactory = { _, _, _ in second }
+        await first.finish(reason: .networkError("offline"))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(store.lastError, "offline")
+
+        try await Task.sleep(for: .milliseconds(900))
+        await second.yield(hello)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(store.isConnected)
+        XCTAssertNil(store.lastError)
+    }
+
+    @MainActor
     func testOverlappingDeltaThreadSubscriptionsPreserveMessages() async throws {
         let session = MockWebSocketSession()
         let client = MockHostClient()
