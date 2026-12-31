@@ -439,7 +439,7 @@ public actor SkyWebSocketSession: SkyWebSocketSessionProtocol {
     }
 }
 
-public final class SkyHostClient: SkyHostClientProtocol, Sendable {
+public final class SkyHostClient: SkyHostClientProtocol, SkyHostUpdateClient, Sendable {
     private let session: URLSession
     private let webSocketConfiguration: URLSessionConfiguration
     private let decoder = JSONDecoder()
@@ -494,6 +494,28 @@ public final class SkyHostClient: SkyHostClientProtocol, Sendable {
         request.timeoutInterval = 10
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return try await performJSONRequest(request, as: DaemonStatus.self)
+    }
+
+    public func fetchUpdateStatus(baseURL: URL, token: String) async throws -> SkyUpdateStatus {
+        let normalized = try normalizeBaseURL(baseURL)
+        var request = URLRequest(url: normalized.appendingPathComponent("v1/update"))
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 5
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await performJSONRequest(request, as: SkyUpdateStatus.self)
+    }
+
+    public func startUpdate(baseURL: URL, token: String, version: String) async throws -> SkyUpdateStatus {
+        let normalized = try normalizeBaseURL(baseURL)
+        var request = URLRequest(url: normalized.appendingPathComponent("v1/update"))
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 10
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(["version": version])
+        return try await performJSONRequest(request, as: SkyUpdateStatus.self)
     }
 
     public func fetchMessages(

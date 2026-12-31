@@ -79,6 +79,8 @@ import {
 import { createSkydClaudeDiagnostics } from './claude-diagnostics.js';
 import { PRODUCT_VERSION } from '../product-version.js';
 import { RUNTIME_KIND } from '../runtime-identity.js';
+import { resolveAppBundlePath, type installAppUpdate } from '../app-update.js';
+import { createAppUpdater } from './app-updater.js';
 import { createTccValidation, type TccValidation } from './tcc-validation.js';
 import { openHostAuthStore } from './host-auth.js';
 import { startHostHttpServer, type HostHttpServer } from './host-http.js';
@@ -132,6 +134,11 @@ export type StartSkydOptions = {
   connections?: Omit<ConnectionsOptions, 'homeDir'>;
   modelCatalog?: Omit<ModelCatalogOptions, 'homeDir' | 'skyHome'>;
   configurationEnv?: NodeJS.ProcessEnv;
+  appUpdate?: {
+    appPath?: string;
+    releaseBaseUrl?: string;
+    install?: typeof installAppUpdate;
+  };
 };
 
 function parseHostPortEnv(value: string | undefined): number | undefined {
@@ -419,8 +426,23 @@ export async function startSkyd(options: StartSkydOptions = {}): Promise<Skyd> {
     recentErrors: [...mutable.recentErrors],
   });
 
+  const appUpdater = createAppUpdater({
+    appPath:
+      options.appUpdate?.appPath ??
+      (RUNTIME_KIND === 'standalone' && runtimeController.supervisionMode === 'launchd'
+        ? resolveAppBundlePath(process.execPath)
+        : undefined),
+    currentVersion: productVersion,
+    releaseBaseUrl: options.appUpdate?.releaseBaseUrl ?? process.env.SKY_RELEASE_BASE_URL,
+    activeWorkCount: () => runtimeController.activeCount(),
+    requestRestart: () => runtimeController.requestRestart(),
+    log: (level, message) => logger.log(level, 'app-update', message),
+    ...(options.appUpdate?.install ? { install: options.appUpdate.install } : {}),
+  });
+
   const control = createDaemonControl({
     getStatus: status,
+    appUpdater,
     getRuntimeAdmin: () =>
       status().runtime.state === 'ready' ? runtime?.admin : undefined,
     requestRestart: () => {

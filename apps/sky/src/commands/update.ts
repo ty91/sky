@@ -217,7 +217,7 @@ async function sha256(file: string): Promise<string> {
   return hash.digest('hex');
 }
 
-async function verifyChecksum(
+export async function verifyChecksum(
   archivePath: string,
   checksumPath: string,
   archiveName: string,

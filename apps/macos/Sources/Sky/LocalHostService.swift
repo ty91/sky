@@ -81,6 +81,7 @@ private struct LaunchdJob {
     var spawnFailed: Bool = false
     var appManaged: Bool = false
     var parentBundle: String?
+    var executableRemoved: Bool = false
 
     var failed: Bool {
         spawnFailed || lastExitReason != nil || (lastExit != nil && lastExit != 0)
@@ -478,9 +479,14 @@ final class LocalHostService: @unchecked Sendable {
         guard job.pid != nil,
               !job.launching,
               job.appManaged,
-              job.parentBundle == bundleIdentifier,
-              let program = job.program
+              job.parentBundle == bundleIdentifier
         else {
+            return false
+        }
+        if job.executableRemoved {
+            return true
+        }
+        guard let program = job.program else {
             return false
         }
         let actual = program.resolvingSymlinksInPath().standardizedFileURL
@@ -505,10 +511,10 @@ final class LocalHostService: @unchecked Sendable {
         if let job {
             let expected = executableURL.resolvingSymlinksInPath().standardizedFileURL
             let actual = job.program?.resolvingSymlinksInPath().standardizedFileURL
-            let ownIdleService = job.appManaged
+            let ownService = job.appManaged
                 && job.parentBundle == bundleIdentifier
-                && (job.pid == nil || job.launching)
-            if actual != expected && !ownIdleService {
+                && (job.pid == nil || job.launching || job.executableRemoved)
+            if actual != expected && !ownService {
                 return "다른 Sky 설치가 사용자 호스트 서비스를 소유하고 있습니다 (\(actual?.path ?? "unknown")). 해당 설치에서 서비스를 해제해 주세요."
             }
         } else {
@@ -903,8 +909,13 @@ final class LocalHostService: @unchecked Sendable {
         let output = try runProcess("/bin/launchctl", arguments: ["print", target])
         if output.status == 0 {
             var job = parseJob(output.stdout)
-            if let pid = job.pid, let resolved = resolveProcessPath(pid: Int32(pid)) {
-                job.program = URL(fileURLWithPath: resolved)
+            if let pid = job.pid {
+                if let resolved = resolveProcessPath(pid: Int32(pid)) {
+                    job.program = URL(fileURLWithPath: resolved)
+                    job.executableRemoved = !pathExistsLstat(resolved)
+                } else {
+                    job.executableRemoved = kill(Int32(pid), 0) == 0
+                }
             }
             return job
         }

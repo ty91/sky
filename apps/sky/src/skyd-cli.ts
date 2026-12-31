@@ -1,4 +1,4 @@
-import { Command, InvalidArgumentError } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import { PRODUCT_VERSION } from './product-version.js';
 
 function waitForShutdownSignal(): Promise<void> {
@@ -45,6 +45,31 @@ async function runForeground(
   }
 }
 
+async function runAppUpdate(version: string): Promise<void> {
+  const { AppUpdateError, installAppUpdate, resolveAppBundlePath } = await import('./app-update.js');
+  const report = (value: Record<string, unknown>) => console.log(JSON.stringify(value));
+  try {
+    const appPath = resolveAppBundlePath(process.execPath);
+    if (!appPath) throw new AppUpdateError('update_unsupported', 'skyd does not run from Sky.app.');
+    await installAppUpdate({
+      appPath,
+      version,
+      releaseBaseUrl: process.env.SKY_RELEASE_BASE_URL,
+      onPhase: (state) => report({ state }),
+    });
+    report({ state: 'installed' });
+  } catch (error) {
+    report({
+      state: 'failed',
+      error: {
+        code: error instanceof AppUpdateError ? error.code : 'install_failed',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    });
+    process.exitCode = 1;
+  }
+}
+
 export async function runSkyd(userArgs: readonly string[]): Promise<void> {
   const program = new Command()
     .name('skyd')
@@ -53,12 +78,18 @@ export async function runSkyd(userArgs: readonly string[]): Promise<void> {
     .option('--foreground', 'Run the daemon in the foreground')
     .option('--supervised', 'Run under the installed process supervisor')
     .option('--host-port <port>', 'Bind the host v1 API to a specific port', parseHostPort)
+    .addOption(new Option('--install-app-update <version>').hideHelp())
     .action(
       async (options: {
+        installAppUpdate?: string;
         foreground?: boolean;
         supervised?: boolean;
         hostPort?: number;
       }) => {
+        if (options.installAppUpdate !== undefined) {
+          await runAppUpdate(options.installAppUpdate);
+          return;
+        }
         if (!options.foreground) {
           program.error('skyd must be run explicitly with --foreground');
         }

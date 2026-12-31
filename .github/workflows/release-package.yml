@@ -244,6 +244,12 @@ jobs:
         env:
           SMOKE_VERSION: 0.0.0-smoke
 
+      - name: Smoke app update from the published release
+        run: node --test test/app-update.release.smoke.mjs
+        env:
+          SKY_RELEASE_SMOKE: '1'
+          SKY_RELEASE_VERSION: ${{ needs.standalone.outputs.version }}
+
       - name: Smoke install and update from the published release
         run: node --test test/release-install-update.smoke.mjs
         env:

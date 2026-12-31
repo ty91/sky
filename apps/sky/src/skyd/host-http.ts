@@ -271,6 +271,25 @@ export async function startHostHttpServer(
       return;
     }
 
+    if (url.pathname === '/v1/update') {
+      if (request.method === 'GET') {
+        writeJson(response, 200, await options.control.execute({ type: 'app.update.status' }));
+        return;
+      }
+      if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.version !== 'string') {
+        writeError(response, 400, 'invalid_request');
+        return;
+      }
+      writeJson(
+        response,
+        202,
+        await options.control.execute({ type: 'app.update.start', version: body.version }),
+      );
+      return;
+    }
+
     const messagesMatch = url.pathname.match(/^\/v1\/conversations\/([^/]+)\/messages$/);
     if (messagesMatch) {
       if (request.method !== 'GET') return methodNotAllowed(response, 'GET');

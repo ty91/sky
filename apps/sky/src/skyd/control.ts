@@ -26,6 +26,8 @@ import type {
   OperationRequest,
 } from './operations.js';
 import type { DaemonStatus } from './types.js';
+import { AppUpdateError } from '../app-update.js';
+import type { AppUpdater, AppUpdateStatus } from './app-updater.js';
 import type { WorkspacePromptSnapshot } from '../workspace-prompts.js';
 import {
   InvalidMemoryPathError,
@@ -54,6 +56,7 @@ export type ControlDependencies = {
   getStatus(): DaemonStatus;
   getRuntimeAdmin?: () => RuntimeAdmin | undefined;
   requestRestart?: () => ControlRestartResult;
+  appUpdater?: AppUpdater;
   operations?: OperationRegistry;
   logger?: JsonlLogger;
   protectSensitiveValues?: (values: readonly string[]) => void;
@@ -112,6 +115,8 @@ export type ControlExecuteRequest =
   | { type: 'secret.put'; name: SecretName; body: SecretValueBody }
   | { type: 'secret.delete'; name: SecretName }
   | { type: 'restart' }
+  | { type: 'app.update.status' }
+  | { type: 'app.update.start'; version: string }
   | { type: 'operation.create'; body: OperationRequest }
   | { type: 'operation.get'; operationId: string }
   | { type: 'logs.history'; cursor?: string; limit?: number }
@@ -128,6 +133,8 @@ export type ControlSubscribeRequest =
 export type ControlExecuteResult<Request extends ControlExecuteRequest> =
   Request extends { type: 'status' }
     ? DaemonStatus
+    : Request extends { type: 'app.update.status' } | { type: 'app.update.start' }
+    ? AppUpdateStatus
     : Request extends { type: 'sessions.list' }
       ? RuntimeSessionsSnapshot
       : Request extends { type: 'session.reset' }
@@ -206,6 +213,9 @@ function errorStatus(code: string, context: ErrorContext): number {
     case 'migration_conflict':
     case 'configuration_draining':
     case 'operation_active':
+    case 'update_in_progress':
+    case 'update_not_newer':
+    case 'update_unsupported':
     case 'scheduled_job_status_conflict':
       return 409;
     case 'configuration_incomplete':
@@ -340,6 +350,9 @@ function translateError(error: unknown): ControlError {
   if (error instanceof ControlError) return error;
   if (error instanceof InvalidMemoryPathError) return new ControlError('invalid_path');
   if (error instanceof ConfigurationError) return new ControlError(error.code, error.details);
+  if (error instanceof AppUpdateError) {
+    return new ControlError(error.code, { message: error.message });
+  }
   if (error instanceof LogCursorNotFoundError) return new ControlError('log_cursor_expired');
   return new ControlError('internal_error');
 }
@@ -430,6 +443,15 @@ export function createDaemonControl(dependencies: ControlDependencies): DaemonCo
         switch (request.type) {
           case 'status':
             return asResult<Request>(dependencies.getStatus());
+          case 'app.update.status':
+            if (!dependencies.appUpdater) throw new ControlError('not_found');
+            return asResult<Request>(dependencies.appUpdater.status());
+          case 'app.update.start':
+            if (!dependencies.appUpdater) throw new ControlError('not_found');
+            if (dependencies.getStatus().runtime.state === 'draining') {
+              throw new ControlError('daemon_draining');
+            }
+            return asResult<Request>(dependencies.appUpdater.start(request.version));
           case 'sessions.list':
             return asResult<Request>({ sessions: await runtimeAdmin().listSessions() });
           case 'session.reset':

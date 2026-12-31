@@ -39,7 +39,7 @@ git push origin v<version>
 - `sky-<version>-darwin-arm64.tar.gz`와 `.tar.gz.sha256`
 - `Sky-<version>-darwin-arm64.zip`과 `.zip.sha256`
 
-발행 후 별도 job은 공개 앱 ZIP의 checksum·서명·공증·내장 호스트 실행을 검사합니다. CLI도 공개 release에서 install하고 낮은 version standalone을 `sky update`로 올린 뒤 service lifecycle과 `sky doctor`를 다시 검증합니다. 발행 후 검사 실패는 이미 공개된 Release를 자동 삭제하지 않으므로 해당 job을 진단하고 필요한 수정 버전을 배포합니다. 앱은 전체 번들로 교체하며 CLI의 `sky update`로 업데이트하지 않습니다.
+발행 후 별도 job은 공개 앱 ZIP의 checksum·서명·공증·내장 호스트 실행을 검사합니다. CLI도 공개 release에서 install하고 낮은 version standalone을 `sky update`로 올린 뒤 service lifecycle과 `sky doctor`를 다시 검증합니다. 발행 후 검사 실패는 이미 공개된 Release를 자동 삭제하지 않으므로 해당 job을 진단하고 필요한 수정 버전을 배포합니다. 앱은 전체 번들로 교체하며 CLI의 `sky update`가 아닌 앱의 [모두 업데이트](operations.md#앱-업데이트)로 업데이트합니다. 같은 job이 낮은 version의 앱 번들을 공개 앱 ZIP으로 교체하는 업데이트도 검사합니다.
 
 태그 발행 전에는 `main`의 현재 버전으로 배포 빌드와 공증까지 검증할 수 있습니다. 이 실행은 Release를 생성하지 않고 Actions artifact를 7일 보관합니다.
 
@@ -53,8 +53,14 @@ Workflow 정의는 [release-package.yml](../.github/workflows/release-package.ym
 curl -fsSL https://raw.githubusercontent.com/ty91/sky/main/install.sh | sh -s -- --version <version>
 ```
 
+## 설치된 앱에 반영
+
+정식 release를 발행하면 실행 중인 Sky 앱이 새 version을 확인해 사이드바에 표시합니다. 연결된 Mac까지 한 번에 올리려면 [모두 업데이트](operations.md#앱-업데이트)를 누릅니다. 다운로드와 설치는 버튼을 누를 때 시작합니다. Prerelease는 표시하지 않습니다.
+
+앱은 version만 비교하므로 같은 version의 로컬 빌드를 설치한 Mac에는 업데이트가 표시되지 않습니다. 일상용 Mac에는 공개 release만 설치하고, 개발 중인 변경은 [개발용 Sky](development.md#개발용-sky)에서 확인합니다. `/v1/update`가 없는 version의 호스트는 “직접 업데이트 필요”로 표시되며 최신 앱 ZIP을 한 번 직접 설치해야 합니다.
+
 ## 서명과 기존 설치 전환
 
-CI와 수동 배포의 인증서·공증 인증 및 복구 절차는 [macOS 서명 문서](macos-signing.md)에 있습니다. 기존 CLI 서비스에서 앱으로 옮길 때는 [서비스 인계 절차](macos.md#기존-cli-설치와-충돌)를 따릅니다. 릴리스 발행 자체는 설치된 호스트를 교체하지 않습니다.
+CI와 수동 배포의 인증서·공증 인증 및 복구 절차는 [macOS 서명 문서](macos-signing.md)에 있습니다. 기존 CLI 서비스에서 앱으로 옮길 때는 [서비스 인계 절차](macos.md#기존-cli-설치와-충돌)를 따릅니다. 릴리스 발행만으로는 설치된 호스트가 교체되지 않습니다.
 
 Homebrew 또는 외부 maintenance cron을 사용하던 환경은 배포 전에 [마이그레이션 절차](migrations.md)를 확인합니다. Installer와 updater는 사용자 crontab을 수정하지 않습니다.

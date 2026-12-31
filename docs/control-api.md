@@ -60,6 +60,8 @@ curl --unix-socket "${SKY_HOME:-$HOME/.sky}/run/skyd.sock" http://localhost/host
 | `GET /v1/identity` | 없음 | 호스트 식별 정보(`protocolVersion`, `hostId`, `hostname`, `productVersion`, `port`, `tailscaleIps`, `magicDnsName`) |
 | `POST /v1/pair` | 없음 (일회용 코드) | `{ code, deviceName, platform }`으로 일회용 페어링 코드를 기기별 bearer 토큰으로 교환 (`201 Created`) |
 | `GET /v1/status` | `Authorization: Bearer <token>` | 현재 데몬 상태 스냅샷 |
+| `GET /v1/update` | `Authorization: Bearer <token>` | 앱 업데이트 상태 (`supported`, `currentVersion`, `state`, `targetVersion`, `error`, `activeWorkCount`). `state`는 `idle`, `downloading`, `verifying`, `installing`, `restarting`, `failed` 중 하나 |
+| `POST /v1/update` | `Authorization: Bearer <token>` | `{ version }`의 공개 release로 `Sky.app`을 교체하고 재시작 (`202 Accepted`). 완료는 재시작 후 `currentVersion`으로 확인. 다른 version을 업데이트 중이거나, 더 높은 version이 아니거나, 지원하지 않는 설치이면 `409` |
 | `GET /v1/conversations/:id/messages` | `Authorization: Bearer <token>` | 대화 메시지 페이지네이션 조회 (`beforeSeq`, `afterSeq`, `limit`) 및 첨부 메타데이터 포함 |
 | `POST /v1/attachments` | `Authorization: Bearer <token>` | 첨부 파일 업로드 (최대 25 MiB). JSON(`conversationId`, `filename`, `mimeType`, `dataBase64`) 또는 raw body + `x-sky-conversation-id`, `x-sky-filename` 헤더 지원 (`201 Created`) |
 | `GET /v1/attachments/:id` | `Authorization: Bearer <token>` | 저장된 첨부 파일 바이너리 다운로드 |

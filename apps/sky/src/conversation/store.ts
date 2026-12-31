@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, renameSync, rmSync } from 'node:fs';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import {
   createSkyHome,
@@ -823,7 +824,18 @@ function ensureHostId(db: DatabaseSync): string {
   return row.value;
 }
 
-function ensureSchema(db: DatabaseSync, createId: () => string): void {
+function backupBeforeMigration(db: DatabaseSync, dbPath: string, version: string): void {
+  if (dbPath === ':memory:') return;
+  const backup = `${dbPath}.schema-${version}.backup`;
+  if (existsSync(backup)) return;
+  const pending = `${backup}.tmp`;
+  rmSync(pending, { force: true });
+  db.prepare('VACUUM INTO ?').run(pending);
+  chmodSync(pending, 0o600);
+  renameSync(pending, backup);
+}
+
+function ensureSchema(db: DatabaseSync, dbPath: string, createId: () => string): void {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec('PRAGMA foreign_keys = ON');
@@ -850,6 +862,9 @@ function ensureSchema(db: DatabaseSync, createId: () => string): void {
     }
     setSchemaVersion(db, '4');
     version = '4';
+  }
+  if (Number(version) < Number(CONVERSATION_SCHEMA_VERSION)) {
+    backupBeforeMigration(db, dbPath, version);
   }
   if (version === '1') {
     migrateConversationsV1ToV4(db);
@@ -1080,7 +1095,7 @@ export function openConversationStore(
   const dbPath = prepareSqliteDatabase(location);
 
   const db = new DatabaseSync(dbPath);
-  ensureSchema(db, createId);
+  ensureSchema(db, dbPath, createId);
   const hostId = ensureHostId(db);
   if (dbPath !== ':memory:') secureSqliteFiles(dbPath);
 

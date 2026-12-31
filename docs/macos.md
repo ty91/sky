@@ -56,6 +56,12 @@ dist/macos/Sky.app
 - 창 닫기나 앱 종료는 호스트와 실행 중 작업을 유지합니다.
 - PID 없는 기동 실패 시 앱 서명과 단일 번들 등록을 확인한 뒤 한 번의 등록 해제·재등록 복구를 제공합니다.
 
+## 앱 업데이트
+
+내장 `skyd`가 다운로드·검증·번들 교체를 담당합니다. 원격 호스트는 `/v1/update` 요청을 받아 실행 중인 `skyd`가 자신의 앱을 교체하고 재시작하며, 로컬 Mac은 앱이 `skyd --install-app-update <version>`을 실행한 뒤 다시 열립니다. 개발용 `Sky Dev`는 자신을 업데이트하지 않습니다. 사용 방법과 문제 해결은 [운영 가이드](operations.md#앱-업데이트)를 참고하세요.
+
+`SKY_RELEASE_BASE_URL`로 `https://github.com/ty91/sky/releases`를 대신할 테스트 서버를 지정할 수 있습니다. 서버는 `latest`에서 `tag/v<version>`으로 redirect하고 `download/v<version>/`에서 앱 ZIP과 checksum을 제공해야 합니다. 앱과 호스트가 각각 이 환경 변수를 읽습니다.
+
 ## 기존 CLI 설치와 충돌
 
 앱과 CLI는 사용자 서비스 이름 `com.ty91.skyd`를 공유합니다. 기존 CLI `LaunchAgent`가 존재하거나 다른 경로의 호스트가 실행 중이면 앱은 서비스 변경을 차단합니다. 기존 CLI 설치에서 옮길 때는 먼저 `sky service uninstall`로 CLI 서비스만 해제하세요(데이터는 보존됩니다). 반대로 앱이 관리하는 서비스가 실행 중이면 CLI 생명주기 명령은 `app_managed_service`로 거부합니다.

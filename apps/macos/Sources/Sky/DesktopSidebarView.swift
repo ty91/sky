@@ -58,6 +58,8 @@ struct DesktopSidebarView: View {
                 .fill(SkyPalette.hairline)
                 .frame(height: 1)
 
+            DesktopUpdateBanner(updater: model.updater)
+
             sidebarFooter
         }
         .frame(width: 268)

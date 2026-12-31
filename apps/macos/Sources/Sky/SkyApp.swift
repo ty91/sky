@@ -35,6 +35,7 @@ final class SkyDesktopModel: ObservableObject {
     let store: SkyAppStore
     let hostModel: HostServiceModel
     let notifications: LocalNotificationManager
+    private(set) lazy var updater = makeUpdater()
 
     private let roleStore = SkyAppRoleStore()
     private let localSecretStore = SkyAppVariant.current.makeSecretStore()
@@ -43,6 +44,8 @@ final class SkyDesktopModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var isProvisioningLocal = false
     private var usedCachedLocalToken = false
+    private var hasRestartedOutdatedHost = false
+    private var updateCheckTask: Task<Void, Never>?
 
     init() {
         self.store = SkyAppStore()
@@ -86,6 +89,7 @@ final class SkyDesktopModel: ObservableObject {
             .store(in: &cancellables)
 
         activateCurrentRole()
+        startUpdateChecks()
     }
 
     var isInSettings: Bool {
@@ -468,6 +472,79 @@ final class SkyDesktopModel: ObservableObject {
         Task {
             await store.handleForegroundWakeup()
         }
+        Task {
+            await updater.refreshIfStale(after: .seconds(600))
+        }
+    }
+
+    private func makeUpdater() -> SkyFleetUpdater {
+        SkyFleetUpdater(
+            releases: SkyGitHubReleaseSource(),
+            client: SkyHostClient(),
+            installer: BundledAppInstaller(),
+            remoteTargets: { [weak self] in
+                self?.remoteUpdateTargets() ?? []
+            },
+            localMachine: { [weak self] in
+                guard SkyAppVariant.current.supportsLocalHost else { return nil }
+                return SkyLocalMachine(
+                    name: Host.current().localizedName ?? "이 Mac",
+                    version: AppBundle.runningVersion,
+                    activeWorkCount: self?.hostModel.snapshot?.daemon?.activeWorkCount ?? 0
+                )
+            },
+            relaunch: {
+                AppBundle.relaunch()
+            }
+        )
+    }
+
+    private func remoteUpdateTargets() -> [SkyUpdateTarget] {
+        let profileStore = SkyConnectionProfileStore()
+        let localHostId = hostModel.snapshot?.daemon?.host?.hostId
+        return store.savedProfiles.compactMap { profile in
+            guard profile.hostId == nil || profile.hostId != localHostId,
+                  let endpoint = URL(string: profile.endpoint),
+                  let token = try? profileStore.loadToken(for: profile),
+                  !token.isEmpty
+            else {
+                return nil
+            }
+            return SkyUpdateTarget(
+                id: profile.id,
+                name: profile.hostname ?? profile.endpoint,
+                endpoint: endpoint,
+                token: token
+            )
+        }
+    }
+
+    private func startUpdateChecks() {
+        updateCheckTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.updater.refresh()
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+
+    private func reconcileHostVersion(_ snapshot: HostSnapshot) {
+        guard snapshot.canManage,
+              !updater.isUpdating,
+              let hostVersion = snapshot.daemon?.productVersion
+        else {
+            return
+        }
+        let appVersion = AppBundle.runningVersion
+        if SkyVersion.isOlder(hostVersion, than: appVersion) {
+            guard !hasRestartedOutdatedHost else { return }
+            hasRestartedOutdatedHost = true
+            Task {
+                await hostModel.perform(.restart)
+            }
+        } else if SkyVersion.isOlder(appVersion, than: hostVersion), AppBundle.installedVersion == hostVersion {
+            AppBundle.relaunch()
+        }
     }
 
     private func sideChatId(for targetDestination: DesktopDestination) -> String? {
@@ -564,6 +641,7 @@ final class SkyDesktopModel: ObservableObject {
         guard role == .host, let snapshot else { return }
         switch snapshot.hostState {
         case .running:
+            reconcileHostVersion(snapshot)
             if !store.isConnected && store.connectionState != .connecting && !isProvisioningLocal {
                 Task {
                     await connectLocalHost(snapshot: snapshot, forceReprovision: false)
