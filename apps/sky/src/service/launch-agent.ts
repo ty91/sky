@@ -29,7 +29,9 @@ import type { DaemonStatus, RuntimeState } from '../skyd/types.js';
 
 const execFileAsync = promisify(execFile);
 
-export const LAUNCH_AGENT_LABEL = 'com.ty91.skyd';
+const LAUNCH_AGENT_LABEL = 'com.ty91.skyd';
+const TEST_LABEL_ENV = 'SKY_TEST_SERVICE_LABEL';
+const TEST_LABEL_PATTERN = /^com\.ty91\.skyd\.test-[a-z0-9-]+$/;
 const STARTUP_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 35_000;
 const RESTART_TIMEOUT_MS = 155_000;
@@ -37,6 +39,7 @@ const POLL_INTERVAL_MS = 250;
 const CLAUDE_DIAGNOSTICS_ENV = 'SKY_CLAUDE_DIAGNOSTICS';
 
 type LaunchAgentPaths = {
+  label: string;
   skyHome: SkyHome;
   homeDir: string;
   logsDir: string;
@@ -104,11 +107,29 @@ export class ServiceLifecycleError extends Error {
   }
 }
 
+function testServiceLabel(): string | undefined {
+  const label = process.env[TEST_LABEL_ENV];
+  if (label === undefined) return undefined;
+  if (!TEST_LABEL_PATTERN.test(label)) {
+    throw new ServiceLifecycleError(
+      'invalid_service_label',
+      `${TEST_LABEL_ENV} must match com.ty91.skyd.test-<id>.`,
+    );
+  }
+  return label;
+}
+
+function serviceLabel(): string {
+  return testServiceLabel() ?? LAUNCH_AGENT_LABEL;
+}
+
 function launchAgentPaths(
   skyHome: SkyHome = createSkyHome(),
   homeDir = os.homedir(),
 ): LaunchAgentPaths {
+  const label = serviceLabel();
   return {
+    label,
     skyHome,
     homeDir,
     logsDir: skyHome.logsDir,
@@ -116,7 +137,7 @@ function launchAgentPaths(
     launchdStdoutFile: skyHome.launchdStdoutFile,
     launchdStderrFile: skyHome.launchdStderrFile,
     launchAgentsDir: path.join(homeDir, 'Library', 'LaunchAgents'),
-    plistFile: path.join(homeDir, 'Library', 'LaunchAgents', `${LAUNCH_AGENT_LABEL}.plist`),
+    plistFile: path.join(homeDir, 'Library', 'LaunchAgents', `${label}.plist`),
   };
 }
 
@@ -137,7 +158,7 @@ function userDomain(): string {
 }
 
 function serviceTarget(): string {
-  return `${userDomain()}/${LAUNCH_AGENT_LABEL}`;
+  return `${userDomain()}/${serviceLabel()}`;
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -230,12 +251,18 @@ function desiredPlist(paths: LaunchAgentPaths, skydExecutable: string): string {
     <string>1</string>
 `
       : '';
+  const testEnvironment =
+    testServiceLabel() === undefined
+      ? ''
+      : `    <key>SKY_HOST_PORT</key>
+    <string>0</string>
+`;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${LAUNCH_AGENT_LABEL}</string>
+  <string>${paths.label}</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xml(skydExecutable)}</string>
@@ -260,7 +287,7 @@ function desiredPlist(paths: LaunchAgentPaths, skydExecutable: string): string {
     <string>${xml(paths.homeDir)}</string>
     <key>PATH</key>
     <string>${xml(environmentPath)}</string>
-${skyHomeEnvironment}${claudeDiagnosticsEnvironment}   </dict>
+${skyHomeEnvironment}${claudeDiagnosticsEnvironment}${testEnvironment}   </dict>
 </dict>
 </plist>
 `;
@@ -274,7 +301,7 @@ function ensureLaunchAgentsDirectory(paths: LaunchAgentPaths): void {
 function temporaryPlistPath(paths: LaunchAgentPaths): string {
   return path.join(
     paths.launchAgentsDir,
-    `.${LAUNCH_AGENT_LABEL}.${process.pid}.${randomUUID()}.tmp`,
+    `.${paths.label}.${process.pid}.${randomUUID()}.tmp`,
   );
 }
 
@@ -344,7 +371,7 @@ async function launchdStatus(paths: LaunchAgentPaths): Promise<LaunchdStatus> {
   const plist = readExistingPlist(paths);
   const state = output?.match(/^\s*state\s*=\s*(.+?)\s*$/m)?.[1] ?? null;
   return {
-    label: LAUNCH_AGENT_LABEL,
+    label: paths.label,
     plistFile: paths.plistFile,
     installed: plist !== null,
     loaded: output !== null,

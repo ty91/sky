@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   access,
   chmod,
@@ -25,11 +26,9 @@ const artifactSky = path.join(
   'sky',
 );
 const runtimePath = '/usr/bin:/bin';
-const launchAgentLabel = 'com.ty91.skyd';
+const launchAgentLabel = `com.ty91.skyd.test-${randomUUID()}`;
 const serviceTarget = `gui/${process.getuid?.()}/${launchAgentLabel}`;
 const supportedHost = process.platform === 'darwin' && process.arch === 'arm64';
-const collisionMessage =
-  'This standalone smoke occupies the real com.ty91.skyd gui service target. Uninstall the existing Sky LaunchAgent before running it.';
 
 function run(executable, args, options = {}) {
   const result = spawnSync(executable, args, {
@@ -133,6 +132,7 @@ function legacyPlist({ homeDirectory, oldNodeDirectory, oldSkyd, skyHome }) {
     <key>HOME</key><string>${xml(homeDirectory)}</string>
     <key>PATH</key><string>${xml(`${oldNodeDirectory}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}</string>
     <key>SKY_HOME</key><string>${xml(skyHome)}</string>
+    <key>SKY_HOST_PORT</key><string>0</string>
   </dict>
 </dict>
 </plist>
@@ -172,14 +172,7 @@ test(
   'standalone artifact passes the real macOS LaunchAgent lifecycle without Node.js',
   { skip: !supportedHost, timeout: 240_000 },
   async () => {
-    const userPlist = path.join(
-      os.homedir(),
-      'Library',
-      'LaunchAgents',
-      `${launchAgentLabel}.plist`,
-    );
-    assert.equal(isServiceLoaded(), false, collisionMessage);
-    assert.equal(await exists(userPlist), false, collisionMessage);
+    assert.equal(isServiceLoaded(), false);
     await access(artifactSky);
 
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'sky-launchd-standalone-'));
@@ -201,6 +194,7 @@ test(
     const env = {
       HOME: homeDirectory,
       SKY_HOME: skyHome,
+      SKY_TEST_SERVICE_LABEL: launchAgentLabel,
       PATH: `${stableBin}:${runtimePath}`,
       TMPDIR: temporaryDirectory,
       XDG_CACHE_HOME: path.join(tempRoot, 'cache'),
@@ -230,6 +224,8 @@ test(
       assert.equal(installed.code, 1, installed.stderr || installed.stdout);
       assert.equal(installed.json.changed, true);
       assert.equal(installed.json.status.launchd.loaded, true);
+      assert.equal(installed.json.status.launchd.label, launchAgentLabel);
+      assert.notEqual(installed.json.status.control.status.host.port, 4815);
       assert.equal(installed.json.status.control.status.runtime.kind, 'standalone');
       assert.equal(installed.json.status.control.status.runtime.state, 'needs_configuration');
 

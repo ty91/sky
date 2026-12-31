@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, mkdtemp, readlink, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const runtimePath = '/usr/bin:/bin:/usr/sbin:/sbin';
-const launchAgentLabel = 'com.ty91.skyd';
+const launchAgentLabel = `com.ty91.skyd.test-${randomUUID()}`;
 const serviceTarget = `gui/${process.getuid?.()}/${launchAgentLabel}`;
 const enabled =
   process.platform === 'darwin' &&
@@ -71,6 +72,7 @@ function assertVersion(sky, version, env) {
 function assertNeedsConfiguration(result, version) {
   assert.equal(result.code, 1, result.stderr || result.stdout);
   assert.equal(result.json.status.launchd.loaded, true);
+  assert.equal(result.json.status.launchd.label, launchAgentLabel);
   assert.equal(result.json.status.control.status.runtime.kind, 'standalone');
   assert.equal(result.json.status.control.status.runtime.state, 'needs_configuration');
   assert.equal(result.json.status.control.status.productVersion, version);
@@ -118,6 +120,7 @@ test(
     const env = {
       HOME: homeDirectory,
       SKY_HOME: skyHome,
+      SKY_TEST_SERVICE_LABEL: launchAgentLabel,
       PATH: `${installDirectory}:${runtimePath}`,
       TMPDIR: temporaryDirectory,
       XDG_CACHE_HOME: path.join(root, 'cache'),

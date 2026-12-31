@@ -63,7 +63,7 @@ pnpm build:standalone
 pnpm test:launchd:standalone
 ```
 
-이 스모크는 실제 사용자 gui domain의 `com.ty91.skyd` service target을 점유합니다. 기존 Sky LaunchAgent가 로드되어 있거나 `~/Library/LaunchAgents/com.ty91.skyd.plist`가 남아 있으면 실행하지 않습니다. 스모크도 이 상태를 선검사해 기존 daemon을 중지하거나 plist를 변경하지 않고 실패합니다. 전용 test user 또는 Sky LaunchAgent를 완전히 uninstall한 개발 머신에서만 실행합니다.
+이 스모크는 `SKY_TEST_SERVICE_LABEL`로 실행마다 고유한 `com.ty91.skyd.test-<id>` 서비스를 사용자 gui domain에 등록합니다. 임시 `HOME`·`SKY_HOME`과 임의 포트를 사용하므로 Sky가 실행 중인 Mac에서도 기존 서비스와 데이터를 건드리지 않습니다. 이 환경 변수는 테스트 전용이며 다른 형식의 이름은 거부합니다.
 
 통과 조건은 다음과 같습니다.
 

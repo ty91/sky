@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  access,
   chmod,
   mkdir,
   mkdtemp,
@@ -447,6 +448,37 @@ test('CLI lifecycle commands cannot take over an app-managed host', async () => 
       assert.deepEqual(await readState(context.stateFile), state);
     }
     await assert.rejects(stat(context.plistFile), { code: 'ENOENT' });
+  } finally {
+    await cleanup(context);
+  }
+});
+
+test('test services use an isolated label and port, and other labels are rejected', async () => {
+  const context = await setup();
+  const label = 'com.ty91.skyd.test-isolated';
+  const env = { ...context.env, SKY_TEST_SERVICE_LABEL: label };
+  const plistFile = path.join(path.dirname(context.plistFile), `${label}.plist`);
+  try {
+    for (const invalid of ['', 'com.ty91.skyd', 'com.example.other', `${label}/../x`]) {
+      const rejected = await runCli(['service', 'install', '--json'], {
+        ...env,
+        SKY_TEST_SERVICE_LABEL: invalid,
+      });
+      assert.equal(rejected.code, 1);
+      assert.equal(JSON.parse(rejected.stdout).error.code, 'invalid_service_label');
+    }
+
+    const installed = await runCli(['service', 'install', '--json'], env);
+    assert.equal(installed.code, 0, installed.stderr || installed.stdout);
+    assert.equal(JSON.parse(installed.stdout).status.launchd.label, label);
+    const plist = await parsePlist(plistFile);
+    assert.equal(plist.Label, label);
+    assert.equal(plist.EnvironmentVariables.SKY_HOST_PORT, '0');
+    await assert.rejects(access(context.plistFile));
+
+    const removed = await runCli(['service', 'uninstall', '--json'], env);
+    assert.equal(removed.code, 0, removed.stderr || removed.stdout);
+    await assert.rejects(access(plistFile));
   } finally {
     await cleanup(context);
   }
